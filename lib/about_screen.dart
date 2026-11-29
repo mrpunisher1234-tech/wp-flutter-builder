@@ -80,7 +80,7 @@ class _AboutScreenState extends State<AboutScreen> {
           ),
           centerTitle: false,
           backgroundColor: Colors.white,
-          foregroundColor: const Color(0xFF1E293B),
+          foregroundColor: Dk.text1,
           elevation: 0,
         ),
         body: _loading

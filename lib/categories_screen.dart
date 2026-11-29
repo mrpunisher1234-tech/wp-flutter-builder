@@ -450,11 +450,13 @@ class _CategoriesSkeletonGrid extends StatelessWidget {
 class CategoryProductsScreen extends StatefulWidget {
   final WpCategory category;
   final AppConfig config;
+  final List<WpItem>? localItems;
 
   const CategoryProductsScreen({
     super.key,
     required this.category,
     required this.config,
+    this.localItems,
   });
 
   @override
@@ -487,7 +489,13 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(_autoFillViewport);
-    _fetchProducts();
+    final List<WpItem>? localItems = widget.localItems;
+    if (localItems == null) {
+      _fetchProducts();
+    } else {
+      _items = localItems;
+      _loading = false;
+    }
   }
 
   @override
@@ -628,7 +636,7 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
           children: <Widget>[
             // تنظیم ۲۳ | نوار بالای همهٔ حالتها ثابت است (لودینگ/خطا/خالی/
             // گرید) تا با نتیجهٔ خالیِ فیلتر، کاربر قفل نشود.
-            if (widget.config.sortFilterEnabled)
+            if (widget.config.sortFilterEnabled && widget.localItems == null)
               SortFilterBar(
                 sort: _sort,
                 inStockOnly: _inStockOnly,

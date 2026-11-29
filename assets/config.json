@@ -6,8 +6,8 @@
   "render_mode": "native",
   "api_base_url": "http://10.0.2.2/wp-json/wp-to-flutter/v1/",
   "app_icon_url": "http://10.0.2.2/wp-content/uploads/2026/11/Apple_Store_logo.svg.webp",
-  "splash_logo_bundled": false,
-  "splash_logo_bundled_url": "",
+  "splash_logo_bundled": true,
+  "splash_logo_bundled_url": "assets/splash_logo.png",
   "app": {
     "icon": {
       "url": "http://10.0.2.2/wp-content/uploads/2026/11/Apple_Store_logo.svg.webp"
@@ -15,7 +15,7 @@
     "splash": {
       "show_logo": true,
       "url": "http://10.0.2.2/wp-content/uploads/2026/11/Apple_Store_logo.svg.webp",
-      "logo_url": "http://10.0.2.2/wp-content/uploads/2026/11/Apple_Store_logo.svg.webp",
+      "logo_url": "assets/splash_logo.png",
       "site_icon_url": "http://10.0.2.2/wp-content/uploads/2024/11/cropped-header-logo-1.png",
       "site_name": "گجتال",
       "bg_color": "#ff0000",

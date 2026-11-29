@@ -130,6 +130,7 @@ jobs:
       KEY_ALIAS: ${{ fromJSON(inputs.build_payload || '{}').build.key_alias || github.event.client_payload.build.key_alias || github.event.client_payload.key_alias || github.event.inputs.key_alias || 'wptf_release' }}
       PACKAGE_NAME: ${{ fromJSON(inputs.build_payload || '{}').build.package_name || github.event.client_payload.build.package_name || github.event.client_payload.package_name || github.event.inputs.package_name || '' }}
       SPLASH_SHOW_LOGO: ${{ contains(toJSON(fromJSON(inputs.build_payload || '{}').build), '"splash_show_logo"') && format('{0}', fromJSON(inputs.build_payload || '{}').build.splash_show_logo) || contains(toJSON(github.event.client_payload.build), '"splash_show_logo"') && format('{0}', github.event.client_payload.build.splash_show_logo) || contains(toJSON(github.event.client_payload), '"splash_show_logo"') && format('{0}', github.event.client_payload.splash_show_logo) || github.event.inputs.splash_show_logo || 'true' }}
+      STARTUP_SOUND: ${{ contains(toJSON(fromJSON(inputs.build_payload || '{}').build), '"startup_sound_enabled"') && format('{0}', fromJSON(inputs.build_payload || '{}').build.startup_sound_enabled) || contains(toJSON(github.event.client_payload.build), '"startup_sound_enabled"') && format('{0}', github.event.client_payload.build.startup_sound_enabled) || github.event.client_payload.startup_sound_enabled || 'false' }}
       SPLASH_IMAGE_URL: ${{ fromJSON(inputs.build_payload || '{}').build.splash_image_url || github.event.client_payload.build.splash_image_url || github.event.client_payload.splash_image_url || github.event.inputs.splash_image_url || '' }}
       SPLASH_SITE_ICON: ${{ fromJSON(inputs.build_payload || '{}').build.splash_site_icon || github.event.client_payload.build.splash_site_icon || github.event.client_payload.splash_site_icon || github.event.inputs.splash_site_icon || '' }}
       SPLASH_LOGO_URL: ${{ fromJSON(inputs.build_payload || '{}').build.splash_logo_url || github.event.client_payload.build.splash_logo_url || github.event.client_payload.splash_logo_url || github.event.inputs.splash_logo_url || fromJSON(inputs.build_payload || '{}').build.splash_image_url || github.event.client_payload.build.splash_image_url || github.event.client_payload.splash_image_url || github.event.inputs.splash_image_url || fromJSON(inputs.build_payload || '{}').build.splash_site_icon || github.event.client_payload.build.splash_site_icon || github.event.client_payload.splash_site_icon || github.event.inputs.splash_site_icon || '' }}
@@ -166,7 +167,10 @@ jobs:
                         "splash_show_logo", "splash_logo_url", "splash_image_url", "splash_site_icon",
                         "splash_site_name", "splash_bg_color", "splash_text", "splash_text_color",
                         "search_suggestions", "claim_key"}
-              if not isinstance(payload, dict) or set(payload) != fields:
+              optional = {"startup_sound_enabled"}
+              if not isinstance(payload, dict) or not fields <= set(payload) <= fields | optional:
+                  reject()
+              if "startup_sound_enabled" in payload and type(payload["startup_sound_enabled"]) is not bool:
                   reject()
               if not re.fullmatch(r"[a-f0-9]{32}", claim) or payload["claim_key"] != claim:
                   reject()
@@ -333,6 +337,10 @@ jobs:
 
       - name: 'Inject Dynamic Payload into assets/config.json'
         run: |
+          STARTUP_SOUND_JSON=false
+          case "$RENDER_MODE:$STARTUP_SOUND" in
+            native:true|native:1) STARTUP_SOUND_JSON=true ;;
+          esac
           jq -n \
             --arg app_name "$APP_NAME" \
             --arg site_url "$SITE_URL" \
@@ -349,6 +357,7 @@ jobs:
             --arg splash_text "$SPLASH_TEXT" \
             --arg splash_text_color "$SPLASH_TEXT_HEX" \
             --argjson search_suggestions "$SEARCH_SUGGESTIONS_JSON" \
+            --argjson startup_sound_enabled "$STARTUP_SOUND_JSON" \
             '{
               app_name: $app_name,
               site_url: $site_url,
@@ -357,6 +366,7 @@ jobs:
               api_base_url: $api_base_url,
               app_icon_url: $app_icon_url,
               search_suggestions: $search_suggestions,
+              startup_sound_enabled: $startup_sound_enabled,
               splash_logo_bundled: false,
               splash_logo_bundled_url: "",
               app: {
@@ -558,6 +568,23 @@ jobs:
         run: |
           RES='android/app/src/main/res'
           BG="${SPLASH_BG_HEX:-#2271b1}"
+          DARK_STATUS_ICONS="$(python3 - "$BG" <<'PY'
+          import sys
+
+          def linear_channel(channel):
+              if channel <= 0.04045:
+                  return channel / 12.92
+              return ((channel + 0.055) / 1.055) ** 2.4
+
+          hex_color = sys.argv[1].lstrip('#')
+          red, green, blue = (
+              linear_channel(int(hex_color[index:index + 2], 16) / 255)
+              for index in (0, 2, 4)
+          )
+          luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+          print(str((luminance + 0.05) ** 2 > 0.15).lower())
+          PY
+          )"
           mkdir -p "$RES/values" "$RES/values-night" "$RES/values-v31" "$RES/values-night-v31" \
                    "$RES/drawable" "$RES/drawable-v21"
 
@@ -566,6 +593,7 @@ jobs:
               printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>'
               printf '%s\n' '<resources>'
               printf '    <color name="launch_background">%s</color>\n' "$BG"
+              printf '    <bool name="launch_status_bar_dark_icons">%s</bool>\n' "$DARK_STATUS_ICONS"
               printf '    <color name="ic_launcher_background">%s</color>\n' "$BG"
               printf '%s\n' '</resources>'
             } > "$RES/$VARIANT/colors.xml"
@@ -581,6 +609,12 @@ jobs:
             } > "$RES/$DIR/launch_background.xml"
           done
 
+          write_status_bar_items() {
+            printf '%s\n' '        <item name="android:statusBarColor">@color/launch_background</item>'
+            printf '%s\n' '        <item name="android:windowLightStatusBar">@bool/launch_status_bar_dark_icons</item>'
+            printf '%s\n' '        <item name="android:enforceStatusBarContrast">false</item>'
+          }
+
           # NormalTheme sits behind the Flutter UI, so brand colour replaces the default black flash.
           write_styles() {
             THEME_PARENT="$1"
@@ -590,9 +624,11 @@ jobs:
               printf '%s\n' '<resources>'
               printf '    <style name="LaunchTheme" parent="%s">\n' "$THEME_PARENT"
               printf '%s\n' '        <item name="android:windowBackground">@drawable/launch_background</item>'
+              write_status_bar_items
               printf '%s\n' '    </style>'
               printf '    <style name="NormalTheme" parent="%s">\n' "$THEME_PARENT"
               printf '%s\n' '        <item name="android:windowBackground">@color/launch_background</item>'
+              write_status_bar_items
               printf '%s\n' '    </style>'
               printf '%s\n' '</resources>'
             } > "$OUTPUT"
@@ -614,6 +650,7 @@ jobs:
               printf '%s\n' '        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>'
               printf '%s\n' '        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>'
               printf '%s\n' '        <item name="android:windowBackground">@drawable/launch_background</item>'
+              write_status_bar_items
               printf '%s\n' '    </style>'
               printf '%s\n' '</resources>'
             } > "$OUTPUT"

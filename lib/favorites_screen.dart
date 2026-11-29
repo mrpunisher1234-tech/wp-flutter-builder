@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'main.dart';
 import 'native_mode.dart';
 import 'product_variations.dart';
+import 'skeleton.dart';
 
 /// کارت ۱۸ | علاقه‌مندی‌ها | کاملاً محلی روی دستگاه کاربر (SharedPreferences)
 /// بدون هیچ اندپوینت یا جدول تازهٔ وردپرس | مدیریتش هم‌سبک CartManager است
@@ -37,6 +38,10 @@ class FavoritesManager extends ChangeNotifier {
 
   late final Future<void> _restoreFuture;
   Future<void> get ready => _restoreFuture;
+
+  /// آیا بازیابی SharedPreferences تمام شده است؟ | تا وقتی false است
+  /// صفحهٔ علاقه‌مندی‌ها به‌جای حالت خالیِ زودهنگام، اسکلتون نشان می‌دهد.
+  bool get isReady => _restored;
 
   // الگوی ریس CartManager | تغییرِ قبل از پایان بازیابی هم اجرا میشود (تا UI
   // فوری جواب بدهد) و هم در صف میماند تا روی دادهٔ بازیابی‌شده دوباره اعمال شود.
@@ -302,6 +307,9 @@ class FavoritesScreen extends StatelessWidget {
         body: ListenableBuilder(
           listenable: FavoritesManager.instance,
           builder: (BuildContext context, Widget? _) {
+            if (!FavoritesManager.instance.isReady) {
+              return const SkeletonProductGrid();
+            }
             final List<WpItem> items = FavoritesManager.instance.items;
             if (items.isEmpty) {
               return Center(

@@ -29,6 +29,9 @@ class _SkeletonPulseState extends State<_SkeletonPulse>
     vsync: this,
     duration: _skPeriod,
   )..repeat(reverse: true);
+  late final Animation<double> _animation = _controller.drive(
+    CurveTween(curve: Curves.easeInOut),
+  );
 
   @override
   void dispose() {
@@ -37,10 +40,11 @@ class _SkeletonPulseState extends State<_SkeletonPulse>
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(
-        context,
-        CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-      );
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _animation,
+    builder: (BuildContext context, Widget? child) =>
+        widget.builder(context, _animation),
+  );
 }
 
 Color _pulseColor(Animation<double> t) =>
@@ -140,9 +144,18 @@ class SkeletonCategoryCircles extends StatelessWidget {
   }
 }
 
-/// کارت اسکلتونی گرید محصول | نسبت و فاصله‌ها با _ProductGridCard یکی است.
+/// کارت اسکلتونی گرید محصول | نسبت و فاصله‌ها با ProductGridCard یکی است.
 class SkeletonProductCard extends StatelessWidget {
   const SkeletonProductCard({super.key});
+
+  static const Key imagePlaceholderKey = ValueKey<String>(
+    'skeleton-product-image',
+  );
+  static const Key favoriteHeartKey = ValueKey<String>(
+    'skeleton-favorite-heart',
+  );
+  static const double _heartSize = 32;
+  static const double _heartInset = 4;
 
   @override
   Widget build(BuildContext context) {
@@ -157,14 +170,36 @@ class SkeletonProductCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Expanded(
-            child: _SkeletonPulse(
-              builder: (BuildContext context, Animation<double> t) =>
-                  DecoratedBox(
-                decoration: BoxDecoration(
-                  color: _pulseColor(t),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                const double minHeartSpace = _heartSize + 2 * _heartInset;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    const SkeletonBox(key: imagePlaceholderKey, radius: 8),
+                    if (constraints.maxWidth >= minHeartSpace &&
+                        constraints.maxHeight >= minHeartSpace)
+                      PositionedDirectional(
+                        top: _heartInset,
+                        end: _heartInset,
+                        child: _SkeletonPulse(
+                          builder:
+                              (BuildContext context, Animation<double> t) =>
+                                  Container(
+                                    key: favoriteHeartKey,
+                                    width: _heartSize,
+                                    height: _heartSize,
+                                    decoration: BoxDecoration(
+                                      color: _pulseColor(t),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white),
+                                    ),
+                                  ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 10),

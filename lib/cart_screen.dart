@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'product_variations.dart';
+import 'checkout_coupon.dart';
 import 'checkout_screen.dart';
+import 'commerce_rules.dart';
 import 'main.dart';
 import 'native_mode.dart';
 
@@ -259,6 +261,9 @@ class CartView extends StatefulWidget {
 
 class _CartViewState extends State<CartView> {
   bool _handingOff = false;
+  bool _applyingPromo = false;
+  int _promoRequest = 0;
+  CheckoutCoupon? _promoCoupon;
 
   @override
   void initState() {
@@ -267,12 +272,82 @@ class _CartViewState extends State<CartView> {
   }
 
   @override
+  void didUpdateWidget(CartView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_canApplyPromo(widget.config) ||
+        oldWidget.config.promoCouponCode != widget.config.promoCouponCode ||
+        oldWidget.config.effectiveApiBaseUrl != widget.config.effectiveApiBaseUrl) {
+      _resetPromoCoupon();
+    }
+  }
+
+  @override
   void dispose() {
     CartManager.instance.removeListener(_update);
     super.dispose();
   }
 
-  void _update() => setState(() {});
+  void _update() => setState(_resetPromoCoupon);
+
+  bool _canApplyPromo(AppConfig config) =>
+      config.promoBannerEnabled &&
+      config.enableCoupons &&
+      config.checkoutMode == 'native' &&
+      config.paymentGateway != 'bazaar' &&
+      config.promoCouponCode.trim().isNotEmpty;
+
+  void _resetPromoCoupon() {
+    _promoRequest++;
+    _applyingPromo = false;
+    _promoCoupon = null;
+  }
+
+  void _showCouponNotice(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(color: Colors.white)),
+        backgroundColor: Colors.black,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _togglePromoCoupon() async {
+    final AppConfig config = widget.config;
+    final CartManager cart = CartManager.instance;
+    if (_applyingPromo || !_canApplyPromo(config) || cart.items.isEmpty) return;
+    if (_promoCoupon != null) {
+      setState(_resetPromoCoupon);
+      return;
+    }
+
+    final int request = ++_promoRequest;
+    setState(() => _applyingPromo = true);
+    try {
+      final CheckoutCoupon coupon = await validateCheckoutCoupon(
+        apiBaseUrl: config.effectiveApiBaseUrl,
+        code: config.promoCouponCode.trim(),
+        subtotal: cart.totalPrice,
+        items: checkoutItemPayloads(cart.items),
+      );
+      if (!mounted || request != _promoRequest) return;
+      if (coupon.discountAmount == 0) {
+        _showCouponNotice('این کد تخفیفی برای این سبد ندارد');
+        return;
+      }
+      setState(() => _promoCoupon = coupon);
+    } on CouponRejected catch (error) {
+      if (mounted && request == _promoRequest) _showCouponNotice(error.message);
+    } catch (_) {
+      if (mounted && request == _promoRequest) {
+        _showCouponNotice('خطا در بررسی کد تخفیف');
+      }
+    } finally {
+      if (mounted && request == _promoRequest) {
+        setState(() => _applyingPromo = false);
+      }
+    }
+  }
 
   void _showHandoffError() {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -288,13 +363,18 @@ class _CartViewState extends State<CartView> {
   /// بدون این پل، وب‌ویو کوکی جدا دارد و «سبد خرید خالی» نشان می‌داد.
   Future<void> _proceedToCheckout() async {
     final List<CartItem> items = CartManager.instance.items;
-    if (items.isEmpty || _handingOff) return;
+    if (items.isEmpty || _handingOff || _applyingPromo) return;
 
     // تنظیم ۱۴ | حالت نیتیو: فرم خرید داخل اپ، فقط صفحه درگاه در مرورگر.
-    if (widget.config.checkoutMode == 'native') {
+    final AppConfig config = widget.config;
+    if (config.checkoutMode == 'native') {
+      final CheckoutCoupon? appliedCoupon = _promoCoupon;
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => NativeCheckoutScreen(config: widget.config),
+          builder: (_) => NativeCheckoutScreen(
+            config: config,
+            initialCoupon: appliedCoupon,
+          ),
         ),
       );
       return;
@@ -321,15 +401,7 @@ class _CartViewState extends State<CartView> {
       request.add(
         utf8.encode(
           jsonEncode(<String, dynamic>{
-            'items': <Map<String, dynamic>>[
-              for (final CartItem cartItem in items)
-                <String, dynamic>{
-                  'product_id': cartItem.item.id,
-                  'variation_id': cartItem.variationId,
-                  'variation': cartItem.variationAttributes,
-                  'quantity': cartItem.quantity,
-                },
-            ],
+            'items': checkoutItemPayloads(items),
             if (authToken != null && authToken.isNotEmpty) 'auth_token': authToken,
           }),
         ),
@@ -374,6 +446,20 @@ class _CartViewState extends State<CartView> {
         onGoToShop: widget.onGoToShop,
       );
     }
+
+    final AppConfig config = widget.config;
+    final int subtotal = cart.totalPrice;
+    final int couponDiscount = _promoCoupon?.discountAmount ?? 0;
+    final int? shipping =
+        config.checkoutMode == 'native' && config.paymentGateway != 'bazaar'
+        ? shippingCost(
+            subtotal: subtotal,
+            freeShippingEnabled: config.freeShippingBarEnabled,
+            freeShippingThreshold: config.freeShippingThreshold,
+            defaultShippingCost: config.defaultShippingCost,
+          )
+        : null;
+    final int total = subtotal + (shipping ?? 0) - couponDiscount;
 
     return Column(
       children: <Widget>[
@@ -442,17 +528,27 @@ class _CartViewState extends State<CartView> {
                   cart.items.isNotEmpty &&
                   (widget.config.promoBannerText.isNotEmpty ||
                       widget.config.promoCouponCode.isNotEmpty))
-                _PromoCouponStrip(config: widget.config),
+                _PromoCouponStrip(
+                  config: config,
+                  applying: _applyingPromo,
+                  applied: _promoCoupon != null,
+                  onToggle: _canApplyPromo(config) ? _togglePromoCoupon : null,
+                ),
               // تنظیم ۲۸ | نوار پیشرفت ارسال رایگان | آستانه از ادمین.
               if (widget.config.freeShippingBarEnabled &&
                   widget.config.freeShippingThreshold > 0 &&
                   cart.items.isNotEmpty)
                 _FreeShippingBar(
-                  subtotal: cart.totalPrice,
+                  subtotal: subtotal,
                   threshold: widget.config.freeShippingThreshold,
                   primaryColor: widget.config.primaryColor,
                 ),
-              _InvoiceCard(cart: cart),
+              _InvoiceCard(
+                cart: cart,
+                shipping: shipping,
+                couponDiscount: couponDiscount,
+                total: total,
+              ),
               // تنظیم ۲۷ | نوار ظریف زمان ارسال | فقط با تیک ادمین و متن پر.
               if (widget.config.faqEnabled &&
                   widget.config.shippingEtaText.isNotEmpty)
@@ -494,10 +590,11 @@ class _CartViewState extends State<CartView> {
 
         // نوار ثابت چسبیده به پایین (ادامه فرایند خرید)
         _StickyBottomBar(
-          totalPrice: cart.totalPrice,
+          totalPrice: total,
+          hasCouponDiscount: couponDiscount > 0,
           primaryColor: widget.config.primaryColor,
           busy: _handingOff,
-          onCheckout: _proceedToCheckout,
+          onCheckout: _applyingPromo ? null : _proceedToCheckout,
         ),
       ],
     );
@@ -577,18 +674,52 @@ class _FreeShippingBar extends StatelessWidget {
   }
 }
 
-/// تنظیم ۳۰ | بنر کد تخفیف ویژه | لمس دکمه = کپی کد در کلیپ‌بورد | کد باید
-/// در ووکامرس به‌صورت کوپن فعال موجود باشد تا در تسویه‌حساب قبول شود.
+const TextStyle _cartActionTextStyle = TextStyle(
+  fontSize: 13.5,
+  fontWeight: FontWeight.w800,
+);
+
+ButtonStyle _cartPrimaryButtonStyle(
+  Color color, {
+  double horizontalPadding = 24,
+}) => ElevatedButton.styleFrom(
+  backgroundColor: color,
+  foregroundColor: Colors.white,
+  padding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 12),
+  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+  elevation: 0,
+);
+
 class _PromoCouponStrip extends StatelessWidget {
-  const _PromoCouponStrip({required this.config});
+  const _PromoCouponStrip({
+    required this.config,
+    required this.applying,
+    required this.applied,
+    required this.onToggle,
+  });
 
   final AppConfig config;
+  final bool applying;
+  final bool applied;
+  final VoidCallback? onToggle;
+
+  Future<void> _copyCode(BuildContext context, String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('کد تخفیف کپی شد', style: TextStyle(color: Colors.white)),
+        backgroundColor: Colors.black,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final String code = config.promoCouponCode.trim();
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -599,12 +730,6 @@ class _PromoCouponStrip extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          Icon(
-            Icons.confirmation_number_outlined,
-            size: 20,
-            color: config.primaryColor,
-          ),
-          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -632,43 +757,38 @@ class _PromoCouponStrip extends StatelessWidget {
               ],
             ),
           ),
-          if (code.isNotEmpty)
-            InkWell(
-              onTap: () async {
-                await Clipboard.setData(ClipboardData(text: code));
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'کد تخفیف کپی شد | در صفحهٔ تسویه‌حساب وارد کنید',
-                        style: TextStyle(color: Colors.white, fontSize: 13),
-                      ),
-                      backgroundColor: Colors.black,
-                      behavior: SnackBarBehavior.floating,
+          if (code.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 8),
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                children: <Widget>[
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: config.primaryColor,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                  );
-                }
-              },
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: config.primaryColor,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Text(
-                  'کپی کد',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    onPressed: () => _copyCode(context, code),
+                    child: const Text('کپی کد', style: _cartActionTextStyle),
                   ),
-                ),
+                  if (onToggle != null)
+                    ElevatedButton(
+                      style: _cartPrimaryButtonStyle(
+                        config.primaryColor,
+                        horizontalPadding: 14,
+                      ),
+                      onPressed: applying ? null : onToggle,
+                      child: Text(
+                        applying ? 'در حال بررسی…' : (applied ? 'حذف کد' : 'اعمال'),
+                        style: _cartActionTextStyle,
+                      ),
+                    ),
+                ],
               ),
             ),
+          ],
         ],
       ),
     );
@@ -840,10 +960,19 @@ class _CartItemCard extends StatelessWidget {
 /// کارت فاکتور و ریز قیمت‌ها
 class _InvoiceCard extends StatelessWidget {
   final CartManager cart;
-  const _InvoiceCard({required this.cart});
+  final int? shipping;
+  final int couponDiscount;
+  final int total;
+  const _InvoiceCard({
+    required this.cart,
+    required this.shipping,
+    required this.couponDiscount,
+    required this.total,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final int? cost = shipping;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       padding: const EdgeInsets.all(16),
@@ -873,18 +1002,30 @@ class _InvoiceCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
-          const _InvoiceRow(
+          _InvoiceRow(
             label: 'هزینه ارسال',
-            value: 'محاسبه در مرحله بعد',
-            valueColor: Dk.text3,
+            value: cost == null
+                ? 'محاسبه در مرحله بعد'
+                : cost == 0
+                ? 'رایگان'
+                : formatToman('$cost'),
+            valueColor: cost == 0 ? Dk.success : (cost == null ? Dk.text3 : null),
           ),
+          if (couponDiscount > 0) ...<Widget>[
+            const SizedBox(height: 10),
+            _InvoiceRow(
+              label: 'تخفیف اعمال‌شده',
+              value: '- ${formatToman('$couponDiscount')}',
+              valueColor: Dk.discount,
+            ),
+          ],
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Divider(height: 1, color: Dk.border),
           ),
           _InvoiceRow(
             label: 'مبلغ نهایی قابل پرداخت',
-            value: formatToman('${cart.totalPrice}'),
+            value: formatToman('$total'),
             isBold: true,
           ),
         ],
@@ -935,12 +1076,14 @@ class _InvoiceRow extends StatelessWidget {
 /// نوار ثابت پایینی جهت اتصال به تسویه حساب
 class _StickyBottomBar extends StatelessWidget {
   final int totalPrice;
+  final bool hasCouponDiscount;
   final Color primaryColor;
   final bool busy;
-  final VoidCallback onCheckout;
+  final VoidCallback? onCheckout;
 
   const _StickyBottomBar({
     required this.totalPrice,
+    required this.hasCouponDiscount,
     required this.primaryColor,
     required this.busy,
     required this.onCheckout,
@@ -963,28 +1106,32 @@ class _StickyBottomBar extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: <Widget>[
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              elevation: 0,
-            ),
+            style: _cartPrimaryButtonStyle(primaryColor),
             onPressed: busy ? null : onCheckout,
             child: Text(
               busy ? 'در حال انتقال به سایت…' : 'ادامه فرایند خرید',
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+              style: _cartActionTextStyle,
             ),
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Text('مبلغ قابل پرداخت', style: TextStyle(fontSize: 10.5, color: Dk.text3)),
+              Text(
+                hasCouponDiscount ? 'قیمت بعد از تخفیف' : 'مبلغ قابل پرداخت',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: hasCouponDiscount ? Dk.discount : Dk.text3,
+                ),
+              ),
               const SizedBox(height: 2),
               Text(
                 formatToman('$totalPrice'),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Dk.text1),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w900,
+                  color: hasCouponDiscount ? Dk.discount : Dk.text1,
+                ),
               ),
             ],
           ),

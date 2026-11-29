@@ -41,10 +41,18 @@ class PendingBankOrder {
 }
 
 class BankOrderStatus {
-  const BankOrderStatus(this.order, this.paid, this.status, this.refId);
+  const BankOrderStatus(
+    this.order,
+    this._paid,
+    this.status,
+    this.refId, {
+    this.isCheckoutOrder = true,
+  });
 
   final PendingBankOrder order;
-  final bool paid;
+  final bool _paid;
+  final bool isCheckoutOrder;
+  bool get paid => isCheckoutOrder && _paid;
   final String status;
   final String refId;
 }
@@ -134,6 +142,7 @@ class BankPayments {
     String storedFingerprint,
     String currentFingerprint,
   ) {
+    if (status?.isCheckoutOrder == false) return true;
     if (status != null && status.paid) return false;
     if (storedFingerprint != currentFingerprint) return true;
     return status != null &&
@@ -198,6 +207,7 @@ class BankPayments {
         data['paid'] == true,
         '${data['status'] ?? ''}',
         '${data['ref_id'] ?? ''}',
+        isCheckoutOrder: data['checkout_order'] != false,
       );
     } finally {
       client.close(force: true);

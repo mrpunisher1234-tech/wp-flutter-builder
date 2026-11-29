@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,7 +25,8 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends State<ProfileScreen> {
+class _ProfileScreenState extends State<ProfileScreen>
+    with WidgetsBindingObserver {
   int _step = 1; // ۱: شماره موبایل | ۲: کد تایید
   bool _isLoggedIn = false;
 
@@ -33,6 +35,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _isLoading = false;
   String _userName = '';
   String _userPhone = '';
+  int _orderCount = 0;
+  int _orderCountRequest = 0;
 
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _otpController = TextEditingController();
@@ -40,11 +44,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _restoreSession();
   }
 
   @override
+  void didUpdateWidget(covariant ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.config.effectiveApiBaseUrl !=
+        widget.config.effectiveApiBaseUrl) {
+      _orderCount = 0;
+      unawaited(_refreshOrderCount());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshOrderCount());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _phoneController.dispose();
     _otpController.dispose();
     super.dispose();
@@ -64,6 +87,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         // نشست استاتیک دیدگاه‌ها هم تازه می‌شود | گیت کارت ۸ دقیق می‌ماند.
         UserSession.isLoggedIn = true;
         UserSession.displayName = _userName;
+        unawaited(_refreshOrderCount());
       }
     } catch (_) {
       // نشست خوانده نشد | مهمان در نظر گرفته میشود.
@@ -72,6 +96,70 @@ class _ProfileScreenState extends State<ProfileScreen> {
         setState(() => _checking = false);
       }
     }
+  }
+
+  Future<void> _refreshOrderCount() async {
+    if (!_isLoggedIn) return;
+    final int requestId = ++_orderCountRequest;
+    HttpClient? client;
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String? token = prefs.getString('wptf_auth_token');
+      if (!mounted ||
+          requestId != _orderCountRequest ||
+          token == null ||
+          token.isEmpty) {
+        return;
+      }
+
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+      const timeout = Duration(seconds: 15);
+      final HttpClientRequest request = await client
+          .postUrl(Uri.parse('${widget.config.effectiveApiBaseUrl}orders'))
+          .timeout(timeout);
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.write(
+        jsonEncode(<String, dynamic>{
+          'auth_token': token,
+          'page': 1,
+          'per_page': 1,
+        }),
+      );
+      final HttpClientResponse response = await request.close().timeout(
+        timeout,
+      );
+      final int count;
+      if (response.statusCode == HttpStatus.ok) {
+        final String body = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(timeout);
+        final dynamic decoded = jsonDecode(body);
+        if (decoded is! Map<String, dynamic> || decoded['total'] is! int) return;
+        count = decoded['total'] as int;
+      } else if (response.statusCode == HttpStatus.unauthorized) {
+        count = 0;
+      } else {
+        return;
+      }
+      if (mounted &&
+          requestId == _orderCountRequest &&
+          count >= 0 &&
+          count != _orderCount) {
+        setState(() => _orderCount = count);
+      }
+    } catch (_) {} finally {
+      client?.close(force: true);
+    }
+  }
+
+  Future<void> _openOrders() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => OrdersScreen(config: widget.config),
+      ),
+    );
+    if (mounted) await _refreshOrderCount();
   }
 
   /// همه اعلان‌های این صفحه سیاه‌اند | بدون پس‌زمینه قهوه‌ای پیش‌فرض
@@ -195,6 +283,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         // نشست استاتیک دیدگاه‌ها | از این لحظه ثبت دیدگاه با نام کاربر است.
         UserSession.isLoggedIn = true;
         UserSession.displayName = _userName;
+        unawaited(_refreshOrderCount());
       } else {
         setState(() => _isLoading = false);
         _showNotice(
@@ -220,6 +309,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!mounted) return;
     setState(() {
       _isLoggedIn = false;
+      _orderCountRequest++;
+      _orderCount = 0;
       _step = 1;
       _phoneController.clear();
       _otpController.clear();
@@ -527,11 +618,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _buildProfileTile(
           Icons.shopping_bag_outlined,
           'سفارش‌های من',
-          () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => OrdersScreen(config: widget.config),
-            ),
-          ),
+          _openOrders,
+          badgeCount: _orderCount,
         ),
         // تنظیم ۱۸ | علاقه‌مندی‌ها | با شمارندهٔ زنده | کاملاً محلی.
         if (widget.config.favoritesEnabled)

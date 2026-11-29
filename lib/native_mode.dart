@@ -22,6 +22,7 @@ import 'profile_screen.dart';
 import 'recently_viewed.dart';
 import 'search_history.dart';
 import 'skeleton.dart';
+import 'status_bar.dart';
 
 // --- توکن‌های طراحی (استخراج‌شده از دیجی‌کالا موبایل) ---
 class Dk {
@@ -837,6 +838,18 @@ String? calcDiscountPercent(String regularPrice, String salePrice) {
   return null;
 }
 
+final Expando<VoidCallback> _nativeHomeTabActions = Expando<VoidCallback>();
+
+void _returnToNativeHome(BuildContext context) {
+  VoidCallback? selectHomeTab;
+  Navigator.of(context, rootNavigator: true).popUntil((Route<dynamic> route) {
+    if (!route.isFirst) return false;
+    selectHomeTab = _nativeHomeTabActions[route];
+    return true;
+  });
+  selectHomeTab?.call();
+}
+
 // --- صفحه اصلی فروشگاه (سبک دیجی‌کالا موبایل) ---
 class NativeHomeScreen extends StatefulWidget {
   const NativeHomeScreen({super.key, required this.config});
@@ -849,6 +862,7 @@ class NativeHomeScreen extends StatefulWidget {
 
 class _NativeHomeScreenState extends State<NativeHomeScreen> {
   int _currentBottomNavIndex = 0;
+  ModalRoute<dynamic>? _homeRoute;
   List<WpItem> _items = <WpItem>[];
   List<Map<String, dynamic>> _categories = <Map<String, dynamic>>[];
   // مقدار اولیه از AppConfig می‌آید (fetch /config در استارتاپ) تا
@@ -857,7 +871,6 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
   bool _isLoading = true;
   bool _loadingCategories = true;
   String? _error;
-  String _selectedCategory = 'همه';
   List<NativeBanner> _banners = const <NativeBanner>[];
   int _sliderInterval = 5;
   String _offerCountdownEnd = '';
@@ -865,7 +878,6 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
   String _headerLogoName = '';
   List<String> _searchSuggestions = const <String>[];
   bool _loadingBanners = true;
-  final GlobalKey _productGridKey = GlobalKey();
   final ScrollController _homeScroll = ScrollController();
   int _productsPage = 1;
   bool _hasMoreProducts = false;
@@ -873,15 +885,6 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
   String? _productsPageError;
 
   static const int _homePageSize = 10;
-
-  // حالت «دسته انتخاب‌شده»: محصولات همان دسته مستقیم از سرور با صفحه‌بندی
-  List<WpItem> _categoryItems = <WpItem>[];
-  String _activeCategorySlug = '';
-  int _categoryPage = 1;
-  bool _hasMoreCategoryItems = false;
-  bool _loadingCategoryItems = false;
-  bool _loadingMoreCategoryItems = false;
-  String? _categoryPageError;
 
   @override
   void initState() {
@@ -900,7 +903,18 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (identical(route, _homeRoute)) return;
+    if (_homeRoute case final previous?) _nativeHomeTabActions[previous] = null;
+    _homeRoute = route;
+    if (route != null) _nativeHomeTabActions[route] = () => _onBottomNavTap(0);
+  }
+
+  @override
   void dispose() {
+    if (_homeRoute case final route?) _nativeHomeTabActions[route] = null;
     _homeScroll.dispose();
     super.dispose();
   }
@@ -1056,103 +1070,21 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
     }
   }
 
-  /// کلیک روی هر استوری: اگر دسته اسلاگ داشته باشد، محصولاتش مستقیم از
-  /// سرور با صفحه‌بندی می‌آید (اسکلتون واقعی)؛ وگرنه فیلتر محلی. سپس
-  /// اسکرول نرم به گرید.
-  void _selectCategory(String? category) {
-    final String name = category ?? 'همه';
-    String slug = '';
-    if (name != 'همه') {
-      for (final Map<String, dynamic> categoryData in _categories) {
-        if (((categoryData['name'] as String?) ?? '') == name) {
-          slug = ((categoryData['slug'] as String?) ?? '');
-          break;
-        }
-      }
-    }
-    setState(() {
-      _selectedCategory = name;
-      _activeCategorySlug = slug;
-      _categoryItems = <WpItem>[];
-      _categoryPage = 1;
-      _hasMoreCategoryItems = false;
-      _loadingMoreCategoryItems = false;
-    });
-    if (slug.isNotEmpty) {
-      _fetchCategoryItems(loadMore: false);
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final BuildContext? gridContext = _productGridKey.currentContext;
-      if (gridContext != null) {
-        Scrollable.ensureVisible(
-          gridContext,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOutCubic,
-        );
-      }
-    });
-  }
-
-  /// محصولات دسته انتخاب‌شده | صفحه‌بندی سمت سرور (product_cat).
-  Future<void> _fetchCategoryItems({required bool loadMore}) async {
-    if (loadMore) {
-      if (_loadingMoreCategoryItems ||
-          !_hasMoreCategoryItems ||
-          _loadingCategoryItems) {
-        return;
-      }
-      if (mounted) setState(() => _loadingMoreCategoryItems = true);
-    } else {
-      setState(() => _loadingCategoryItems = true);
-    }
-
-    try {
-      final int page = loadMore ? _categoryPage + 1 : 1;
-      final Uri uri = Uri.parse('${widget.config.effectiveApiBaseUrl}posts')
-          .replace(
-            queryParameters: <String, String>{
-              'per_page': '$_homePageSize',
-              'type': 'product',
-              'category': _activeCategorySlug,
-              'page': '$page',
-            },
-          );
-      final ApiPage response = await fetchApiPage(uri);
-      if (!mounted) return;
-      if (response.statusCode != 200) {
-        setState(() {
-          _loadingCategoryItems = false;
-          _loadingMoreCategoryItems = false;
-          _categoryPageError = 'دریافت صفحه بعدی این دسته انجام نشد.';
-        });
-        return;
-      }
-      final String body = response.body;
-      final List<dynamic> list = jsonDecode(body) as List<dynamic>;
-      final List<WpItem> fetched = list
-          .whereType<Map<String, dynamic>>()
-          .map(WpItem.fromMap)
-          .toList();
-      if (!mounted) return;
-      setState(() {
-        _categoryItems = loadMore
-            ? <WpItem>[..._categoryItems, ...fetched]
-            : fetched;
-        _categoryPage = page;
-        _hasMoreCategoryItems = response.hasNextPage(page);
-        _categoryPageError = null;
-        _loadingCategoryItems = false;
-        _loadingMoreCategoryItems = false;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) => _autoFillViewport());
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loadingCategoryItems = false;
-        _loadingMoreCategoryItems = false;
-        if (loadMore) _categoryPageError = 'ارتباط برای دریافت صفحه بعدی این دسته برقرار نشد.';
-      });
-    }
+  void _openCategory(WpCategory category) {
+    final List<WpItem>? localItems = category.slug.isEmpty
+        ? _items
+              .where((WpItem item) => item.categoryNames.contains(category.name))
+              .toList()
+        : null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CategoryProductsScreen(
+          category: category,
+          config: widget.config,
+          localItems: localItems,
+        ),
+      ),
+    );
   }
 
   /// اگر بعد از هر لود، صفحه هنوز پر نشده باشد (اسکرول ممکن نیست)،
@@ -1160,50 +1092,20 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
   void _autoFillViewport() {
     if (!_homeScroll.hasClients) return;
     if (_homeScroll.position.extentAfter >= 400) return;
-    if (_selectedCategory == 'همه') {
-      if (_hasMoreProducts && !_loadingMoreProducts && !_isLoading) {
-        _fetchProducts(loadMore: true);
-      }
-    } else if (_activeCategorySlug.isNotEmpty) {
-      if (_hasMoreCategoryItems &&
-          !_loadingMoreCategoryItems &&
-          !_loadingCategoryItems) {
-        _fetchCategoryItems(loadMore: true);
-      }
+    if (_hasMoreProducts && !_loadingMoreProducts && !_isLoading) {
+      _fetchProducts(loadMore: true);
     }
   }
 
-  /// تب‌ها: برگشتن به خانه یعنی خروج کامل از فیلتر دسته | لیست عمومی
-  /// از قبل در حافظه است و بدون fetch فوری می‌آید؛ اسکرول هم به بالا.
   void _onBottomNavTap(int index) {
-    setState(() {
-      _currentBottomNavIndex = index;
-      if (index == 0) {
-        _selectedCategory = 'همه';
-        _activeCategorySlug = '';
-        _categoryItems = <WpItem>[];
-        _categoryPage = 1;
-        _hasMoreCategoryItems = false;
-        _loadingCategoryItems = false;
-        _loadingMoreCategoryItems = false;
-      }
-    });
+    setState(() => _currentBottomNavIndex = index);
     if (index == 0 && _homeScroll.hasClients) {
       _homeScroll.jumpTo(0);
     }
   }
 
-  /// ناحیه‌ی گرید محصولات در سه حالت: اسکلتونِ لود دسته / خالی / گرید.
-  Widget _buildProductArea(List<WpItem> displayedItems) {
-    if (_selectedCategory != 'همه' &&
-        _activeCategorySlug.isNotEmpty &&
-        _loadingCategoryItems) {
-      return const Padding(
-        padding: EdgeInsets.all(10),
-        child: SkeletonProductGrid(),
-      );
-    }
-    if (displayedItems.isEmpty) {
+  Widget _buildProductArea() {
+    if (_items.isEmpty) {
       return Container(
         margin: const EdgeInsets.all(12),
         padding: const EdgeInsets.all(24),
@@ -1230,9 +1132,9 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
         ),
-        itemCount: displayedItems.length,
+        itemCount: _items.length,
         itemBuilder: (BuildContext context, int index) {
-          final WpItem item = displayedItems[index];
+          final WpItem item = _items[index];
           return ProductGridCard(
             item: item,
             primaryColor: widget.config.primaryColor,
@@ -1270,6 +1172,7 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
           circleSize: categoryCircleSize(_categoryCanvas),
         ),
         const SkeletonBannerSlider(),
+        RecentlyViewedShelf(config: widget.config, loading: true),
         const SkeletonProductGrid(),
       ],
     );
@@ -1280,21 +1183,6 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
     final List<WpItem> offers = _items
         .where((WpItem item) => item.onSale && item.price.isNotEmpty)
         .toList();
-    // لیست محصولات بر اساس حالت: همه (عمومی) / دسته با اسلاگ (سروری) /
-    // دسته بدون اسلاگ (فال‌بک فیلتر محلی)
-    final List<WpItem> displayedItems;
-    if (_selectedCategory == 'همه') {
-      displayedItems = _items;
-    } else if (_activeCategorySlug.isNotEmpty) {
-      displayedItems = _categoryItems;
-    } else {
-      displayedItems = _items
-          .where(
-            (WpItem item) => item.categoryNames.contains(_selectedCategory),
-          )
-          .toList();
-    }
-
     // اگر فراخوانی API دسته‌بندی‌ها خالی بود، از نام دسته‌های خود محصولات
     // به‌عنوان جایگزین استفاده می‌کنیم تا نوار دایره‌ها هرگز خالی نماند.
     final List<Map<String, dynamic>> effectiveCategories =
@@ -1310,7 +1198,7 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
                 .toList();
           })();
 
-    return Directionality(
+    final Widget screen = Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: Dk.canvas,
@@ -1318,8 +1206,8 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
           preferredSize: const Size.fromHeight(64),
           child: Container(
             color: Colors.white,
-            padding: EdgeInsets.only(
-              top: MediaQuery.of(context).padding.top + 6,
+            padding: const EdgeInsets.only(
+              top: 6,
               bottom: 8,
               left: 14,
               right: 14,
@@ -1402,10 +1290,8 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
                   // دایره‌های دسته‌بندی
                   _CategoryCircles(
                     categories: effectiveCategories,
-                    selected: _selectedCategory,
-                    accent: widget.config.primaryColor,
                     circleSize: categoryCircleSize(_categoryCanvas),
-                    onSelect: _selectCategory,
+                    onSelect: _openCategory,
                   ),
 
                   // اسلایدر بنرها (تنظیم نیتیو شماره ۲) | روی سفید،
@@ -1439,43 +1325,33 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
 
                   // تنظیم ۲۱ | بازدیدهای اخیر | با تیک ادمین و وقتی چیزی
                   // دیده شده باشد | دکمهٔ «پاک کردن» در هدر ردیف.
-                  _RecentlyViewedSection(config: widget.config),
+                  RecentlyViewedShelf(config: widget.config),
 
-                  // گرید محصولات | کلید روی کل ناحیه است تا اسکرولِ
-                  // لحظه‌ی کلیک به اسکلتون هم برسد، نه فقط محتوا
-                  KeyedSubtree(
-                    key: _productGridKey,
-                    child: _buildProductArea(displayedItems),
-                  ),
+                  _buildProductArea(),
 
-                  if ((_selectedCategory == 'همه' ? _productsPageError : _categoryPageError) != null)
+                  if (_productsPageError != null)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Column(
                         children: <Widget>[
                           Text(
-                            (_selectedCategory == 'همه' ? _productsPageError : _categoryPageError)!,
-                            style: const TextStyle(color: Dk.discount, fontSize: 12),
+                            _productsPageError!,
+                            style: const TextStyle(
+                              color: Dk.discount,
+                              fontSize: 12,
+                            ),
                           ),
                           TextButton(
                             onPressed: () {
-                              if (_selectedCategory == 'همه') {
-                                setState(() => _productsPageError = null);
-                                _fetchProducts(loadMore: true);
-                              } else {
-                                setState(() => _categoryPageError = null);
-                                _fetchCategoryItems(loadMore: true);
-                              }
+                              setState(() => _productsPageError = null);
+                              _fetchProducts(loadMore: true);
                             },
                             child: const Text('تلاش مجدد صفحه بعدی'),
                           ),
                         ],
                       ),
                     ),
-                  // اسکرول بی‌نهایت | لودر صفحه‌ی بعدی (متناسب با حالت)
-                  if (_selectedCategory == 'همه'
-                      ? _loadingMoreProducts
-                      : _loadingMoreCategoryItems)
+                  if (_loadingMoreProducts)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 20),
                       child: Center(
@@ -1571,6 +1447,7 @@ class _NativeHomeScreenState extends State<NativeHomeScreen> {
         ),
       ),
     );
+    return WhiteStatusBar(child: screen);
   }
 }
 
@@ -1651,17 +1528,13 @@ class _HeaderLogo extends StatelessWidget {
 class _CategoryCircles extends StatelessWidget {
   const _CategoryCircles({
     required this.categories,
-    required this.selected,
-    required this.accent,
     required this.circleSize,
     required this.onSelect,
   });
 
   final List<Map<String, dynamic>> categories;
-  final String selected;
-  final Color accent;
   final double circleSize;
-  final void Function(String?) onSelect;
+  final ValueChanged<WpCategory> onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -1682,16 +1555,13 @@ class _CategoryCircles extends StatelessWidget {
           separatorBuilder: (_, __) => const SizedBox(width: 4),
           itemCount: categories.length,
           itemBuilder: (BuildContext context, int index) {
-            final Map<String, dynamic> category = categories[index];
-            final String name = (category['name'] as String?) ?? '';
+            final WpCategory category = WpCategory.fromMap(categories[index]);
+            final String name = category.name;
             if (name.isEmpty) return const SizedBox.shrink();
-            final String image = AppConfig.mapEmulatorUrl(
-              (category['image'] as String?) ?? '',
-            );
-            final bool isSelected = name == selected;
+            final String image = category.image;
             return InkWell(
               borderRadius: BorderRadius.circular(10),
-              onTap: () => onSelect(isSelected ? null : name),
+              onTap: () => onSelect(category),
               child: SizedBox(
                 width: circleSize + 18,
                 child: Column(
@@ -1702,10 +1572,7 @@ class _CategoryCircles extends StatelessWidget {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: Dk.surface2,
-                        border: Border.all(
-                          color: isSelected ? accent : Dk.border,
-                          width: isSelected ? 2 : 1,
-                        ),
+                        border: Border.all(color: Dk.border),
                         image: image.isNotEmpty
                             ? DecorationImage(
                                 image: NetworkImage(image),
@@ -1721,7 +1588,7 @@ class _CategoryCircles extends StatelessWidget {
                                 style: TextStyle(
                                   fontSize: circleSize * 0.34,
                                   fontWeight: FontWeight.w800,
-                                  color: isSelected ? accent : Dk.text2,
+                                  color: Dk.text2,
                                 ),
                               ),
                             ),
@@ -2423,127 +2290,10 @@ class ProductGridCard extends StatelessWidget {
 
                       // دکمه هوشمند سبد / کم و زیاد کردن زنده
                       if (item.inStock && item.purchasable)
-                        ListenableBuilder(
-                          listenable: CartManager.instance,
-                          builder: (BuildContext context, Widget? child) {
-                            if (item.isVariable) {
-                              return SizedBox(
-                                height: 26,
-                                child: InkWell(
-                                  onTap: () {
-                                    FavoritesManager.instance.refreshSnapshot(item);
-                                    onTap();
-                                  },
-                                  child: const Icon(Icons.tune_rounded, color: Color(0xFF424750), size: 22),
-                                ),
-                              );
-                            }
-                            final CartItem? cartItem = CartManager
-                                .instance
-                                .items
-                                .cast<CartItem?>()
-                                .firstWhere(
-                                  (CartItem? ci) => ci?.item.id == item.id,
-                                  orElse: () => null,
-                                );
-                            final int count = cartItem?.quantity ?? 0;
-
-                            // اگر کالا در سبد نیست: آیکون سبد خرید
-                            if (count == 0) {
-                              // ارتفاع ثابت برابر با استپر تا کارت تغییر اندازه ندهد
-                              return SizedBox(
-                                height: 26,
-                                child: Align(
-                                  alignment: Alignment.bottomCenter,
-                                  child: InkWell(
-                                    onTap: () =>
-                                        CartManager.instance.addItem(item),
-                                    borderRadius: BorderRadius.circular(999),
-                                    child: const Icon(
-                                      Icons.shopping_cart_outlined,
-                                      color: Color(0xFF424750),
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }
-
-                            // اگر کالا در سبد هست: کنترلر استپر (+ و تعداد و -)
-                            return Container(
-                              height: 26,
-                              transform: Matrix4.translationValues(0, 3, 0),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: Dk.border,
-                                  width: 1.2,
-                                ),
-                                boxShadow: <BoxShadow>[
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.04),
-                                    blurRadius: 4,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  // دکمه افزایش (+)
-                                  InkWell(
-                                    onTap: () =>
-                                        CartManager.instance.addItem(item),
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(2),
-                                      child: Icon(
-                                        Icons.add,
-                                        size: 16,
-                                        color: primaryColor,
-                                      ),
-                                    ),
-                                  ),
-                                  // عدد تعداد به فارسی
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                    ),
-                                    child: Text(
-                                      toPersianDigits('$count'),
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: Dk.text1,
-                                      ),
-                                    ),
-                                  ),
-                                  // دکمه کاهش (-) یا سطل زباله قرمز
-                                  InkWell(
-                                    onTap: () =>
-                                        CartManager.instance.removeOne(item),
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(2),
-                                      child: Icon(
-                                        count == 1
-                                            ? Icons.delete_outline
-                                            : Icons.remove,
-                                        size: 16,
-                                        color: count == 1
-                                            ? Dk.discount
-                                            : Dk.text1,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                        ProductCardCartAction(
+                          item: item,
+                          primaryColor: primaryColor,
+                          onTap: onTap,
                         ),
                     ],
                   ),
@@ -2555,6 +2305,129 @@ class ProductGridCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class ProductCardCartAction extends StatelessWidget {
+  const ProductCardCartAction({
+    super.key,
+    required this.item,
+    required this.primaryColor,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final WpItem item;
+  final Color primaryColor;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: CartManager.instance,
+    builder: (BuildContext context, Widget? child) {
+      if (item.isVariable) {
+        return SizedBox(
+          height: 26,
+          child: InkWell(
+            onTap: () {
+              FavoritesManager.instance.refreshSnapshot(item);
+              onTap();
+            },
+            child: const Icon(
+              Icons.tune_rounded,
+              color: Color(0xFF424750),
+              size: 22,
+            ),
+          ),
+        );
+      }
+      final CartItem? cartItem = CartManager.instance.items
+          .cast<CartItem?>()
+          .firstWhere(
+            (CartItem? ci) => ci?.item.id == item.id,
+            orElse: () => null,
+          );
+      final int count = cartItem?.quantity ?? 0;
+
+      // اگر کالا در سبد نیست: آیکون سبد خرید
+      if (count == 0) {
+        // ارتفاع ثابت برابر با استپر تا کارت تغییر اندازه ندهد
+        return SizedBox(
+          height: 26,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: InkWell(
+              onTap: () => CartManager.instance.addItem(item),
+              borderRadius: BorderRadius.circular(999),
+              child: const Icon(
+                Icons.shopping_cart_outlined,
+                color: Color(0xFF424750),
+                size: 22,
+              ),
+            ),
+          ),
+        );
+      }
+
+      // اگر کالا در سبد هست: کنترلر استپر (+ و تعداد و -)
+      return Container(
+        height: 26,
+        transform: compact ? null : Matrix4.translationValues(0, 3, 0),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Dk.border, width: 1.2),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.04),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            // دکمه افزایش (+)
+            InkWell(
+              onTap: () => CartManager.instance.addItem(item),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(Icons.add, size: 16, color: primaryColor),
+              ),
+            ),
+            // عدد تعداد به فارسی
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                toPersianDigits('$count'),
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: Dk.text1,
+                ),
+              ),
+            ),
+            // دکمه کاهش (-) یا سطل زباله قرمز
+            InkWell(
+              onTap: () => CartManager.instance.removeOne(item),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  count == 1 ? Icons.delete_outline : Icons.remove,
+                  size: 16,
+                  color: count == 1 ? Dk.discount : Dk.text1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 // --- صفحه جستجو ---
@@ -2763,7 +2636,7 @@ class _NativeSearchScreenState extends State<NativeSearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Directionality(
+    final Widget screen = Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: Dk.canvas,
@@ -2771,8 +2644,8 @@ class _NativeSearchScreenState extends State<NativeSearchScreen> {
           preferredSize: const Size.fromHeight(64),
           child: Container(
             color: Colors.white,
-            padding: EdgeInsets.only(
-              top: MediaQuery.of(context).padding.top + 6,
+            padding: const EdgeInsets.only(
+              top: 6,
               bottom: 8,
               left: 14,
               right: 14,
@@ -2830,6 +2703,7 @@ class _NativeSearchScreenState extends State<NativeSearchScreen> {
         body: _buildBody(),
       ),
     );
+    return WhiteStatusBar(child: screen);
   }
 
   Widget _buildBody() {
@@ -3038,16 +2912,13 @@ class _SuggestionChip extends StatelessWidget {
 }
 
 // --- صفحه جزئیات محصول (تکی) ---
-/// تنظیم ۲۴ | اشتراک‌گذاری محصول | متن نام + قیمت + لینک | شیت بومی
-/// اندروید از MainActivity (MethodChannel | بدون پکیج خارجی) | هرجا شیت
-/// باز نشد، متن کامل در کلیپ‌بورد کپی و به کاربر اعلام میشود.
+enum _ProductShareAction { copyLink, share }
+
 Future<void> _shareProduct(
   BuildContext context,
   WpItem item,
   AppConfig config,
 ) async {
-  // قیمت نهایی | حراج وقتی فعال است وگرنه قیمت عادی | formatToman خودش
-  // کلمهٔ تومان را میچسباند (باگ «تومان تومان» گرفته شد).
   final String rawPrice = (item.onSale && item.salePrice.isNotEmpty)
       ? item.salePrice
       : item.price;
@@ -3055,42 +2926,188 @@ Future<void> _shareProduct(
   final String link = item.url.isNotEmpty
       ? item.url
       : '${config.siteUrl.replaceFirst(RegExp(r'/+$'), '')}/?p=${item.id}';
-  final List<String> parts = <String>[
+  final _ProductShareAction? action =
+      await showModalBottomSheet<_ProductShareAction>(
+        context: context,
+        backgroundColor: Dk.card,
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => _ProductShareSheet(item: item, price: price),
+      );
+  if (!context.mounted || action == null) return;
+  if (action == _ProductShareAction.copyLink) {
+    await _copyProductLink(context, link);
+    return;
+  }
+
+  final String text = <String>[
     item.title,
     if (price.isNotEmpty) price,
     link,
-  ];
-  final String text = parts.join('\n');
+  ].join('\n');
   bool shared = false;
-  if (Platform.isAndroid) {
-    try {
-      shared =
-          await const MethodChannel('wptf_share').invokeMethod<bool>(
-            'shareText',
-            <String, dynamic>{'text': text, 'title': item.title},
-          ) ??
-          false;
-    } catch (_) {
-      shared = false;
-    }
+  try {
+    shared =
+        await const MethodChannel('wptf_share').invokeMethod<bool>(
+          'shareText',
+          <String, String>{'text': text, 'title': item.title},
+        ) ??
+        false;
+  } catch (_) {
+    shared = false;
   }
-  if (shared) {
-    return;
-  }
-  // فالبک | کپی کامل متن در کلیپ‌بورد.
-  await Clipboard.setData(ClipboardData(text: text));
-  if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'لینک محصول کپی شد',
-          style: TextStyle(color: Colors.white, fontSize: 13),
+  if (shared || !context.mounted) return;
+  _showProductShareMessage(
+    context,
+    'اشتراک‌گذاری باز نشد',
+    action: SnackBarAction(
+      label: 'کپی لینک',
+      onPressed: () => _copyProductLink(context, link),
+    ),
+  );
+}
+
+class _ProductShareSheet extends StatelessWidget {
+  const _ProductShareSheet({required this.item, required this.price});
+
+  final WpItem item;
+  final String price;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    final String imageUrl = item.galleryImages.isNotEmpty
+        ? item.galleryImages.first
+        : item.featuredImage;
+    const Widget imageFallback = Icon(
+      Icons.image_outlined,
+      size: 22,
+      color: Dk.text3,
+    );
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                'اشتراک‌گذاری محصول',
+                style: textTheme.titleMedium?.copyWith(
+                  color: Dk.text1,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: <Widget>[
+                  SizedBox.square(
+                    dimension: 56,
+                    child: Material(
+                      color: Dk.surface2,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: const BorderSide(color: Dk.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: imageUrl.isEmpty
+                          ? imageFallback
+                          : Image.network(
+                              imageUrl,
+                              fit: BoxFit.contain,
+                              excludeFromSemantics: true,
+                              errorBuilder: (_, _, _) => imageFallback,
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          item.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleSmall?.copyWith(
+                            color: Dk.text1,
+                          ),
+                        ),
+                        if (price.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Text(
+                            price,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: Dk.text2,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: () =>
+                    Navigator.of(context).pop(_ProductShareAction.share),
+                icon: const Icon(Icons.share_outlined, size: 18),
+                label: const Text('اشتراک‌گذاری', textAlign: TextAlign.center),
+                style: FilledButton.styleFrom(
+                  foregroundColor: Dk.card,
+                  backgroundColor: Dk.text1,
+                  minimumSize: const Size(0, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              TextButton.icon(
+                onPressed: () =>
+                    Navigator.of(context).pop(_ProductShareAction.copyLink),
+                icon: const Icon(Icons.link_rounded, size: 18),
+                label: const Text('کپی لینک', textAlign: TextAlign.center),
+                style: TextButton.styleFrom(
+                  foregroundColor: Dk.text2,
+                  minimumSize: const Size(0, 48),
+                ),
+              ),
+            ],
+          ),
         ),
-        backgroundColor: Colors.black,
-        behavior: SnackBarBehavior.floating,
       ),
     );
   }
+}
+
+Future<void> _copyProductLink(BuildContext context, String link) async {
+  String message = 'لینک محصول کپی شد';
+  try {
+    await Clipboard.setData(ClipboardData(text: link));
+  } catch (_) {
+    message = 'کپی لینک محصول انجام نشد';
+  }
+  if (!context.mounted) return;
+  _showProductShareMessage(context, message);
+}
+
+void _showProductShareMessage(
+  BuildContext context,
+  String message, {
+  SnackBarAction? action,
+}) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(message, textDirection: TextDirection.rtl),
+      action: action,
+    ),
+  );
 }
 
 /// تنظیم ۲۵ | کانالهای تماس پیکربندی‌شده | واتساپ/تلگرام از کارت ۲۵ و
@@ -3103,7 +3120,10 @@ class _InquiryChannel {
   final Uri uri;
 }
 
-List<_InquiryChannel> _quickInquiryChannels(AppConfig config, WpItem item) {
+List<_InquiryChannel> _quickInquiryChannels(AppConfig config, [WpItem? item]) {
+  if (!config.quickInquiryEnabled || item?.isProduct == false) {
+    return const <_InquiryChannel>[];
+  }
   final List<_InquiryChannel> channels = <_InquiryChannel>[];
   final String whatsapp = config.quickInquiryWhatsapp.trim();
   // گارد تلگرام | اگر ادمین اشتباهی لینک یا @ گذاشته باشد تمیز میشود.
@@ -3116,16 +3136,19 @@ List<_InquiryChannel> _quickInquiryChannels(AppConfig config, WpItem item) {
       .replaceFirst('@', '')
       .trim();
   final String phone = config.supportStorePhone.trim();
-  final String link = item.url.isNotEmpty
-      ? item.url
-      : '${config.siteUrl.replaceFirst(RegExp(r'/+$'), '')}/?p=${item.id}';
   if (whatsapp.isNotEmpty) {
+    final String baseUrl = 'https://wa.me/$whatsapp';
+    final String link = item == null || item.url.isNotEmpty
+        ? item?.url ?? ''
+        : '${config.siteUrl.replaceFirst(RegExp(r'/+$'), '')}/?p=${item.id}';
     channels.add(
       _InquiryChannel(
         'واتساپ',
         Icons.chat_rounded,
         Uri.parse(
-          'https://wa.me/$whatsapp?text=${Uri.encodeComponent('سلام | درباره «${item.title}» سوال داشتم\n$link')}',
+          item == null
+              ? baseUrl
+              : '$baseUrl?text=${Uri.encodeComponent('سلام | درباره «${item.title}» سوال داشتم\n$link')}',
         ),
       ),
     );
@@ -3158,75 +3181,182 @@ List<_InquiryChannel> _quickInquiryChannels(AppConfig config, WpItem item) {
   return channels;
 }
 
-/// باز کردن کانال | تککانال = مستقیم | چندکانال = ورق انتخاب سفید RTL.
-Future<void> _openInquirySheet(
-  BuildContext context,
-  AppConfig config,
-  WpItem item,
-) async {
-  final List<_InquiryChannel> channels = _quickInquiryChannels(config, item);
-  if (channels.isEmpty) return;
-  if (channels.length == 1) {
-    await _launchInquiry(context, channels.first);
-    return;
+class _QuickInquiryCard extends StatefulWidget {
+  const _QuickInquiryCard({required this.primaryColor, required this.channels});
+
+  const _QuickInquiryCard.skeleton()
+    : primaryColor = Dk.text1,
+      channels = const <_InquiryChannel>[];
+
+  final Color primaryColor;
+  final List<_InquiryChannel> channels;
+
+  @override
+  State<_QuickInquiryCard> createState() => _QuickInquiryCardState();
+}
+
+class _QuickInquiryCardState extends State<_QuickInquiryCard> {
+  bool _opening = false;
+
+  Future<void> _open() async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    final Future<bool?> pendingLaunch = widget.channels.length == 1
+        ? _launchInquiry(widget.channels.single)
+        : _openInquirySheet(context, widget.primaryColor, widget.channels);
+    final bool? opened = await pendingLaunch;
+    if (!mounted) return;
+    setState(() => _opening = false);
+    if (opened == false) _showInquiryLaunchError(context);
   }
-  await showModalBottomSheet<void>(
+
+  @override
+  Widget build(BuildContext context) {
+    final bool loading =
+        widget.channels.isEmpty || (_opening && widget.channels.length == 1);
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: InkWell(
+        onTap: loading || _opening ? null : _open,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Dk.surface2,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Dk.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              if (loading)
+                const SkeletonCircle(size: 20)
+              else
+                Icon(
+                  Icons.support_agent_rounded,
+                  size: 20,
+                  color: widget.primaryColor,
+                ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: loading
+                    ? const Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SkeletonBox(
+                          key: ValueKey<String>(
+                            'quick-inquiry-card-placeholder',
+                          ),
+                          width: 150,
+                          height: 13,
+                          radius: 4,
+                        ),
+                      )
+                    : const Text(
+                        'سوال یا مشاوره قبل از خرید؟',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Dk.text1,
+                        ),
+                      ),
+              ),
+              if (loading)
+                const SkeletonBox(width: 18, height: 8, radius: 4)
+              else
+                const Icon(
+                  Icons.chevron_left_rounded,
+                  size: 18,
+                  color: Dk.text3,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<bool?> _openInquirySheet(
+  BuildContext context,
+  Color primaryColor,
+  List<_InquiryChannel> channels,
+) {
+  _InquiryChannel? launching;
+  return showModalBottomSheet<bool>(
     context: context,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
-    builder: (BuildContext sheetContext) => Directionality(
-      textDirection: TextDirection.rtl,
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Padding(
-              padding: EdgeInsets.all(14),
-              child: Text(
-                'سوال یا مشاوره قبل از خرید',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: Dk.text1,
-                ),
+    builder: (_) => StatefulBuilder(
+      builder: (BuildContext sheetContext, StateSetter setSheetState) =>
+          Directionality(
+            textDirection: TextDirection.rtl,
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Text(
+                      'سوال یا مشاوره قبل از خرید',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: Dk.text1,
+                      ),
+                    ),
+                  ),
+                  for (final _InquiryChannel channel in channels)
+                    ListTile(
+                      leading: launching == channel
+                          ? const SkeletonCircle(size: 24)
+                          : Icon(channel.icon, color: primaryColor),
+                      title: launching == channel
+                          ? const Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: SkeletonBox(
+                                width: 72,
+                                height: 14,
+                                radius: 4,
+                              ),
+                            )
+                          : Text(
+                              channel.label,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Dk.text1,
+                              ),
+                            ),
+                      enabled: launching == null,
+                      onTap: () async {
+                        if (launching != null) return;
+                        setSheetState(() => launching = channel);
+                        final bool opened = await _launchInquiry(channel);
+                        if (sheetContext.mounted &&
+                            ModalRoute.of(sheetContext)?.isCurrent == true) {
+                          Navigator.of(sheetContext).pop(opened);
+                        }
+                      },
+                    ),
+                ],
               ),
             ),
-            for (final _InquiryChannel channel in channels)
-              ListTile(
-                leading: Icon(channel.icon, color: config.primaryColor),
-                title: Text(
-                  channel.label,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: Dk.text1,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _launchInquiry(context, channel);
-                },
-              ),
-          ],
-        ),
-      ),
+          ),
     ),
   );
 }
 
-Future<void> _launchInquiry(
-  BuildContext context,
-  _InquiryChannel channel,
-) async {
-  bool opened = false;
+Future<bool> _launchInquiry(_InquiryChannel channel) async {
   try {
-    opened = await launchUrl(channel.uri, mode: LaunchMode.externalApplication);
+    return await launchUrl(channel.uri, mode: LaunchMode.externalApplication);
   } catch (_) {
-    opened = false;
+    return false;
   }
-  if (opened || !context.mounted) return;
+}
+
+void _showInquiryLaunchError(BuildContext context) {
   ScaffoldMessenger.of(context).showSnackBar(
     const SnackBar(
       content: Text(
@@ -3266,8 +3396,12 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
       .where((WpAttribute attribute) => attribute.variation)
       .toList(growable: false);
 
-  bool get _canAddSelected => item.purchasable &&
-      (!item.isVariable || (_selectedVariation?.inStock == true && _selectedVariation?.purchasable == true));
+  bool get _inStock => item.inStock && (_selectedVariation?.inStock ?? true);
+
+  bool get _canAddSelected =>
+      _inStock &&
+      item.purchasable &&
+      (!item.isVariable || _selectedVariation?.purchasable == true);
 
   @override
   void initState() {
@@ -3321,7 +3455,12 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
             items: attribute.options
                 .map((WpAttributeOption option) => DropdownMenuItem<String>(
                       value: option.value,
-                      child: Text(option.name),
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        option.name,
+                        textAlign: TextAlign.right,
+                        textDirection: TextDirection.rtl,
+                      ),
                     ))
                 .toList(growable: false),
             onChanged: (String? value) {
@@ -3351,10 +3490,14 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final List<_InquiryChannel> inquiryChannels = _quickInquiryChannels(
+      config,
+      item,
+    );
     final String displayPrice = _selectedVariation?.price ?? item.price;
     final String displayRegularPrice = _selectedVariation?.regularPrice ?? item.regularPrice;
     final String displaySalePrice = _selectedVariation?.salePrice ?? item.salePrice;
-    final bool displayInStock = _selectedVariation?.inStock ?? item.inStock;
+    final bool displayInStock = _inStock;
     final int? displayStockQuantity = _selectedVariation?.stockQuantity ?? item.stockQuantity;
     final String displaySku = _selectedVariation?.sku ?? item.sku;
     final String? discount = calcDiscountPercent(
@@ -3377,19 +3520,10 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
         textDirection: TextDirection.rtl,
         child: Scaffold(
           backgroundColor: Colors.white,
-          appBar: AppBar(
-            title: Text(
-              item.title,
-              style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                color: Dk.text1,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+          appBar: _productDetailAppBar(
+            context,
+            item.title,
             actions: <Widget>[
-              // تنظیم ۲۴ | اشتراک‌گذاری محصول | شیت بومی + فالبک کپی.
               if (config.shareProductEnabled && item.isProduct)
                 IconButton(
                   tooltip: 'اشتراک‌گذاری',
@@ -3401,6 +3535,9 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                 ListenableBuilder(
                   listenable: FavoritesManager.instance,
                   builder: (BuildContext context, Widget? _) {
+                    if (!FavoritesManager.instance.isReady) {
+                      return const _ProductHeaderActionSkeleton();
+                    }
                     final bool saved = FavoritesManager.instance.isFavorite(
                       item.id,
                     );
@@ -3432,6 +3569,9 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                                 title: const Text(
                                   '\u0633\u0628\u062F \u062E\u0631\u06CC\u062F',
                                 ),
+                                backgroundColor: Colors.white,
+                                foregroundColor: Dk.text1,
+                                elevation: 0.5,
                               ),
                               body: CartView(
                                 config: config,
@@ -3461,9 +3601,6 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                 },
               ),
             ],
-            backgroundColor: Colors.white,
-            foregroundColor: Dk.text1,
-            elevation: 0.5,
           ),
           body: SingleChildScrollView(
             child: Column(
@@ -3659,7 +3796,7 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                             color: const Color(0xFFD63638),
                           ),
                           // تنظیم ۲۶ | موجود شد خبرم کن | فقط با تیک ادمین.
-                          if (config.stockNotifyEnabled)
+                          if (config.stockNotifyEnabled && !item.inStock)
                             Padding(
                               padding: const EdgeInsets.only(top: 10),
                               child: _StockNotifyButton(
@@ -3688,52 +3825,10 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                           ),
                       ],
 
-                      // تنظیم ۲۵ | مشاوره و استعلام سریع | فقط با تیک ادمین و
-                      // حداقل یک کانال تماس پیکربندی‌شده.
-                      if (config.quickInquiryEnabled &&
-                          item.isProduct &&
-                          _quickInquiryChannels(config, item).isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 14),
-                          child: InkWell(
-                            onTap: () =>
-                                _openInquirySheet(context, config, item),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Dk.surface2,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Dk.border),
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.support_agent_rounded,
-                                    size: 20,
-                                    color: config.primaryColor,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  const Expanded(
-                                    child: Text(
-                                      'سوال یا مشاوره قبل از خرید؟',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: Dk.text1,
-                                      ),
-                                    ),
-                                  ),
-                                  const Icon(
-                                    Icons.chevron_left_rounded,
-                                    size: 18,
-                                    color: Dk.text3,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
+                      if (inquiryChannels.isNotEmpty)
+                        _QuickInquiryCard(
+                          primaryColor: config.primaryColor,
+                          channels: inquiryChannels,
                         ),
 
                       ..._buildVariationSelectors(),
@@ -3745,7 +3840,8 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
                               children: <Widget>[
                                 Text(
                                   '${attribute.name}: ',
@@ -3756,12 +3852,15 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                                   ),
                                 ),
                                 Expanded(
-                                  child: Text(
-                                    attribute.options.map((WpAttributeOption option) => option.name).join('، '),
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      height: 1.8,
-                                      color: Dk.text2,
+                                  child: Transform.translate(
+                                    offset: const Offset(0, -2),
+                                    child: Text(
+                                      attribute.options.map((WpAttributeOption option) => option.name).join('، '),
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        height: 1.8,
+                                        color: Dk.text2,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -3849,9 +3948,13 @@ class _NativeDetailScreenState extends State<NativeDetailScreen> {
                     }
                   : null,
               child: Text(
-                item.isVariable && _selectedVariation == null
+                !displayInStock
+                    ? 'ناموجود'
+                    : item.isVariable && _selectedVariation == null
                     ? 'ابتدا گزینه‌ها را انتخاب کنید'
-                    : (_canAddSelected ? 'افزودن به سبد خرید' : 'خرید در دسترس نیست'),
+                    : _canAddSelected
+                    ? 'افزودن به سبد خرید'
+                    : 'خرید در دسترس نیست',
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.bold,
@@ -3911,7 +4014,7 @@ class _ImageViewerScreenState extends State<_ImageViewerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final Widget screen = Scaffold(
       backgroundColor: Colors.black,
       body: GestureDetector(
         onTap: () => Navigator.of(context).pop(),
@@ -3978,17 +4081,101 @@ class _ImageViewerScreenState extends State<_ImageViewerScreen> {
         ),
       ),
     );
+    return WhiteStatusBar(child: screen);
   }
+}
+
+AppBar _productDetailAppBar(
+  BuildContext context,
+  String title, {
+  List<Widget>? actions,
+}) {
+  final bool canGoBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+  return AppBar(
+    leadingWidth: canGoBack ? 96 : null,
+    leading: canGoBack
+        ? Row(
+            children: <Widget>[
+              const Expanded(child: BackButton()),
+              Expanded(
+                child: IconButton(
+                  tooltip: 'بازگشت به خانه',
+                  onPressed: () => _returnToNativeHome(context),
+                  icon: const Icon(Icons.home_outlined, size: 22),
+                ),
+              ),
+            ],
+          )
+        : null,
+    title: title.isEmpty
+        ? null
+        : Text(
+            title,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: Dk.text1,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+    actions: actions,
+    backgroundColor: Colors.white,
+    foregroundColor: Dk.text1,
+    elevation: 0.5,
+  );
+}
+
+class _ProductHeaderActionSkeleton extends StatelessWidget {
+  const _ProductHeaderActionSkeleton();
+
+  @override
+  Widget build(BuildContext context) => const ExcludeSemantics(
+    child: IconButton(onPressed: null, icon: SkeletonCircle(size: 24)),
+  );
+}
+
+bool _hasProductDetailPayload(Map<String, dynamic> data) {
+  final Object? product = data['product'];
+  const List<String> requiredFields = <String>[
+    'price',
+    'regular_price',
+    'sale_price',
+    'in_stock',
+    'purchasable',
+    'on_sale',
+    'sku',
+    'stock_quantity',
+    'rating',
+    'reviews_count',
+    'gallery_images',
+    'attributes',
+    'related_products',
+  ];
+  return data['type'] == 'product' &&
+      data['excerpt'] is String &&
+      data['content'] is String &&
+      product is Map<String, dynamic> &&
+      requiredFields.every(product.containsKey) &&
+      product['in_stock'] is bool &&
+      product['purchasable'] is bool &&
+      product['on_sale'] is bool &&
+      product['gallery_images'] is List &&
+      product['attributes'] is List &&
+      product['related_products'] is List &&
+      (product['product_type'] != 'variable' || product['variations'] is List);
 }
 
 class _RelatedProductDetailScreen extends StatefulWidget {
   const _RelatedProductDetailScreen({
     required this.productId,
     required this.config,
+    this.initialTitle = '',
   });
 
   final int productId;
   final AppConfig config;
+  final String initialTitle;
 
   @override
   State<_RelatedProductDetailScreen> createState() =>
@@ -4026,34 +4213,7 @@ class _RelatedProductDetailScreenState
       throw const FormatException('Invalid product response');
     }
     final Map<String, dynamic> data = decoded.first as Map<String, dynamic>;
-    final dynamic product = data['product'];
-    const List<String> requiredFields = <String>[
-      'price',
-      'regular_price',
-      'sale_price',
-      'in_stock',
-      'purchasable',
-      'on_sale',
-      'sku',
-      'stock_quantity',
-      'rating',
-      'reviews_count',
-      'gallery_images',
-      'attributes',
-      'related_products',
-    ];
-    if (data['id'] != widget.productId ||
-        data['type'] != 'product' ||
-        data['excerpt'] is! String ||
-        data['content'] is! String ||
-        product is! Map<String, dynamic> ||
-        !requiredFields.every(product.containsKey) ||
-        product['in_stock'] is! bool ||
-        product['purchasable'] is! bool ||
-        product['on_sale'] is! bool ||
-        product['gallery_images'] is! List ||
-        product['attributes'] is! List ||
-        product['related_products'] is! List) {
+    if (data['id'] != widget.productId || !_hasProductDetailPayload(data)) {
       throw const FormatException('Incomplete product response');
     }
     return WpItem.fromMap(data);
@@ -4075,11 +4235,27 @@ class _RelatedProductDetailScreenState
           textDirection: TextDirection.rtl,
           child: Scaffold(
             backgroundColor: Colors.white,
-            appBar: AppBar(title: const Text('جزئیات محصول')),
-            body: Center(
-              child: loading
-                  ? CircularProgressIndicator(color: widget.config.primaryColor)
-                  : Column(
+            appBar: _productDetailAppBar(
+              context,
+              widget.initialTitle,
+              actions: loading
+                  ? <Widget>[
+                      if (widget.config.shareProductEnabled)
+                        const _ProductHeaderActionSkeleton(),
+                      if (widget.config.favoritesEnabled)
+                        const _ProductHeaderActionSkeleton(),
+                      const _ProductHeaderActionSkeleton(),
+                    ]
+                  : null,
+            ),
+            body: loading
+                ? _ProductDetailSkeleton(
+                    showInquiry: _quickInquiryChannels(
+                      widget.config,
+                    ).isNotEmpty,
+                  )
+                : Center(
+                    child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         const Text('اطلاعات محصول دریافت نشد'),
@@ -4092,12 +4268,62 @@ class _RelatedProductDetailScreenState
                         ),
                       ],
                     ),
-            ),
+                  ),
+            bottomNavigationBar: loading
+                ? const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border: Border(top: BorderSide(color: Dk.border)),
+                    ),
+                    child: SafeArea(
+                      top: false,
+                      minimum: EdgeInsets.symmetric(horizontal: 16),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: SkeletonBox(height: 48, radius: 8),
+                      ),
+                    ),
+                  )
+                : null,
           ),
         );
       },
     );
   }
+}
+
+class _ProductDetailSkeleton extends StatelessWidget {
+  const _ProductDetailSkeleton({required this.showInquiry});
+
+  final bool showInquiry;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkeletonBox(height: 280, radius: 0),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SkeletonBox(height: 18, radius: 4),
+              const SizedBox(height: 6),
+              const FractionallySizedBox(
+                alignment: AlignmentDirectional.centerStart,
+                widthFactor: 0.62,
+                child: SkeletonBox(height: 18, radius: 4),
+              ),
+              const SizedBox(height: 12),
+              const SkeletonBox(height: 48, radius: 8),
+              if (showInquiry) const _QuickInquiryCard.skeleton(),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// تنظیم ۱۹ | ردیف افقی محصولات مرتبط | اول پیلود خود محصول
@@ -4122,6 +4348,7 @@ class _RelatedProductsSectionState extends State<_RelatedProductsSection> {
   static const double _cardHeight = 266;
 
   List<WpItem>? _related;
+  Set<int> _fullDetailIds = const <int>{};
   bool _loading = false;
 
   @override
@@ -4135,6 +4362,7 @@ class _RelatedProductsSectionState extends State<_RelatedProductsSection> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.id != widget.item.id) {
       _related = null;
+      _fullDetailIds = const <int>{};
       _loading = false;
       _prepare();
     }
@@ -4157,7 +4385,10 @@ class _RelatedProductsSectionState extends State<_RelatedProductsSection> {
   }
 
   Future<void> _fetchSameCategory() async {
-    setState(() => _loading = true);
+    _loading = true;
+    final int productId = widget.item.id;
+    final Set<int> fullDetailIds = <int>{};
+    List<WpItem> fetched;
     try {
       final ApiPage page = await fetchApiPage(
         Uri.parse(
@@ -4166,88 +4397,89 @@ class _RelatedProductsSectionState extends State<_RelatedProductsSection> {
           '&per_page=9&page=1',
         ),
       );
-      final dynamic decoded = jsonDecode(page.body);
-      final List<WpItem> fetched =
+      final Object? decoded = page.statusCode == HttpStatus.ok
+          ? jsonDecode(page.body)
+          : null;
+      fetched =
           (decoded is List ? decoded : const <dynamic>[])
               .whereType<Map<String, dynamic>>()
-              .map(WpItem.fromMap)
-              .where((WpItem related) => related.id != widget.item.id)
+              .map((Map<String, dynamic> data) {
+                final WpItem related = WpItem.fromMap(data);
+                if (_hasProductDetailPayload(data)) {
+                  fullDetailIds.add(related.id);
+                }
+                return related;
+              })
+              .where((WpItem related) => related.id > 0 && related.id != productId)
               .take(_maxItems)
               .toList(growable: false);
-      if (!mounted) return;
-      setState(() {
-        _related = fetched;
-        _loading = false;
-      });
     } catch (_) {
-      if (!mounted) return;
       // خطای شبکه | کل بخش بیصدا پنهان | بدون پیام خطا.
-      setState(() {
-        _related = const <WpItem>[];
-        _loading = false;
-      });
+      fetched = const <WpItem>[];
     }
+    if (!mounted || widget.item.id != productId) return;
+    setState(() {
+      _related = fetched;
+      _fullDetailIds = fullDetailIds;
+      _loading = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const SizedBox(height: 20),
-          const Text(
-            'محصولات مرتبط',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: Dk.text1,
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: _cardHeight,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              itemCount: 3,
-              separatorBuilder: (BuildContext context, int index) =>
-                  const SizedBox(width: 4),
-              itemBuilder: (BuildContext context, int index) => SizedBox(
-                width: _cardWidth,
-                child: const SkeletonBox(height: _cardHeight, radius: 8),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
     final List<WpItem> related = _related ?? const <WpItem>[];
-    if (related.isEmpty) {
+    if (!_loading && related.isEmpty) {
       return const SizedBox.shrink();
     }
+    final FavoritesManager favorites = FavoritesManager.instance;
+    return ListenableBuilder(
+      listenable: favorites,
+      builder: (BuildContext context, Widget? child) => _buildRail(
+        related,
+        loading: _loading || (favorites.uiEnabled && !favorites.isReady),
+      ),
+    );
+  }
+
+  Widget _buildRail(List<WpItem> related, {required bool loading}) {
+    const Text title = Text(
+      'محصولات مرتبط',
+      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Dk.text1),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const SizedBox(height: 20),
-        const Text(
-          'محصولات مرتبط',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w800,
-            color: Dk.text1,
-          ),
-        ),
+        if (loading)
+          const Stack(
+            children: <Widget>[
+              Opacity(opacity: 0, child: title),
+              Positioned.fill(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SkeletonBox(width: 96, height: 14, radius: 4),
+                ),
+              ),
+            ],
+          )
+        else
+          title,
         const SizedBox(height: 10),
         SizedBox(
           height: _cardHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 2),
-            itemCount: related.length,
+            itemCount: loading ? 3 : related.length,
             separatorBuilder: (BuildContext context, int index) =>
                 const SizedBox(width: 4),
             itemBuilder: (BuildContext context, int index) {
+              if (loading) {
+                return const SizedBox(
+                  width: _cardWidth,
+                  child: SkeletonProductCard(),
+                );
+              }
               final WpItem relatedItem = related[index];
               return SizedBox(
                 width: _cardWidth,
@@ -4256,10 +4488,16 @@ class _RelatedProductsSectionState extends State<_RelatedProductsSection> {
                   primaryColor: widget.config.primaryColor,
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => _RelatedProductDetailScreen(
-                        productId: relatedItem.id,
-                        config: widget.config,
-                      ),
+                      builder: (_) => _fullDetailIds.contains(relatedItem.id)
+                          ? NativeDetailScreen(
+                              item: relatedItem,
+                              config: widget.config,
+                            )
+                          : _RelatedProductDetailScreen(
+                              productId: relatedItem.id,
+                              config: widget.config,
+                              initialTitle: relatedItem.title,
+                            ),
                     ),
                   ),
                 ),
@@ -4326,107 +4564,6 @@ class _RecentlyViewedRecorderState extends State<_RecentlyViewedRecorder> {
 
   @override
   Widget build(BuildContext context) => widget.child;
-}
-
-/// تنظیم ۲۱ | ردیف افقی «بازدیدهای اخیر شما» در خانه | فقط با تیک ادمین و
-/// وقتی چیزی دیده شده باشد | کارت‌ها همان ProductGridCard با نسبت گرید خانه.
-class _RecentlyViewedSection extends StatelessWidget {
-  const _RecentlyViewedSection({required this.config});
-
-  final AppConfig config;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: RecentlyViewedManager.instance,
-      builder: (BuildContext context, Widget? _) {
-        if (!RecentlyViewedManager.instance.uiEnabled) {
-          return const SizedBox.shrink();
-        }
-        final List<WpItem> items = RecentlyViewedManager.instance.items;
-        if (items.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        return Container(
-          color: Colors.white,
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                child: Row(
-                  children: <Widget>[
-                    const Expanded(
-                      child: Text(
-                        'بازدیدهای اخیر شما',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                          color: Dk.text1,
-                        ),
-                      ),
-                    ),
-                    InkWell(
-                      onTap: () => RecentlyViewedManager.instance.clearAll(),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: const <Widget>[
-                            Icon(
-                              Icons.delete_outline_rounded,
-                              size: 16,
-                              color: Dk.text3,
-                            ),
-                            SizedBox(width: 4),
-                            Text(
-                              'پاک کردن',
-                              style: TextStyle(fontSize: 12, color: Dk.text3),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(
-                height: 266,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: items.length,
-                  separatorBuilder: (BuildContext context, int index) =>
-                      const SizedBox(width: 8),
-                  itemBuilder: (BuildContext context, int index) {
-                    final WpItem item = items[index];
-                    return SizedBox(
-                      width: 165,
-                      child: ProductGridCard(
-                        item: item,
-                        primaryColor: config.primaryColor,
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                NativeDetailScreen(config: config, item: item),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
 }
 
 /// تنظیم ۲۲ | بخش «جستجوهای اخیر» | تیتر + پاک‌کردن همه + چیپ‌های سریع |
@@ -4666,6 +4803,7 @@ class _StockNotifyButtonState extends State<_StockNotifyButton> {
   static const String _prefsKey = 'wptf_stock_waitlist_ids';
 
   bool _registered = false;
+  bool _restoring = true;
   bool _busy = false;
   TextEditingController? _guestPhoneController;
 
@@ -4697,6 +4835,8 @@ class _StockNotifyButtonState extends State<_StockNotifyButton> {
       setState(() => _registered = ids.contains('${widget.item.id}'));
     } catch (_) {
       // بدون وضعیت ذخیره | دکمه عادی میماند.
+    } finally {
+      if (mounted) setState(() => _restoring = false);
     }
   }
 
@@ -4804,7 +4944,7 @@ class _StockNotifyButtonState extends State<_StockNotifyButton> {
     if (_busy) return;
     if (_registered) {
       // ثبت تکراری | بدون باز کردن دوبارهٔ دیالوگ شماره.
-      _notice('این محصول قبلاً در لیست اطلاع‌رسانی ثبت شده است ✓');
+      _notice('این محصول قبلاً در لیست اطلاع‌رسانی ثبت شده است.');
       return;
     }
     setState(() => _busy = true);
@@ -4937,15 +5077,15 @@ class _StockNotifyButtonState extends State<_StockNotifyButton> {
             fontWeight: FontWeight.w700,
           ),
         ),
-        onPressed: _busy ? null : _subscribe,
-        child: _busy
-            ? const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Dk.text2,
-                ),
+        onPressed: _busy || _restoring ? null : _subscribe,
+        child: _busy || _restoring
+            ? const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  SkeletonCircle(size: 16),
+                  SizedBox(width: 6),
+                  Flexible(child: SkeletonBox(width: 132, height: 12)),
+                ],
               )
             : Row(
                 mainAxisSize: MainAxisSize.min,
@@ -4960,7 +5100,7 @@ class _StockNotifyButtonState extends State<_StockNotifyButton> {
                   const SizedBox(width: 6),
                   Text(
                     _registered
-                        ? 'در لیست اطلاع‌رسانی ثبت شد ✓'
+                        ? 'در لیست اطلاع‌رسانی ثبت شد'
                         : 'موجود شد خبرم کن',
                   ),
                 ],
@@ -5099,6 +5239,8 @@ class _NativeWebViewScreenState extends State<NativeWebViewScreen> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+            backgroundColor: Colors.white,
+            foregroundColor: Dk.text1,
             elevation: 0.5,
           ),
           body: WebViewWidget(controller: _controller),

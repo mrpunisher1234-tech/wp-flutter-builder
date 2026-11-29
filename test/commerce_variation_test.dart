@@ -103,6 +103,16 @@ void main() {
     expect(restored.attributes, blue.attributes);
   });
 
+  test('checkout payload preserves selected variation id and attributes', () {
+    final WpItem item = WpItem.fromMap(variableProduct());
+    final CartItem line = CartItem(item: item, variation: item.variations.first, quantity: 2);
+    final Map<String, dynamic> payload = checkoutItemPayloads(<CartItem>[line]).single;
+    expect(payload['product_id'], 77);
+    expect(payload['variation_id'], 701);
+    expect(payload['variation'], <String, String>{'attribute_pa_color': 'red'});
+    expect(payload['quantity'], 2);
+  });
+
   test('favorite and recent snapshots preserve variable selection data', () {
     final WpItem original = WpItem.fromMap(variableProduct());
     final WpItem restored = wpItemFromSnapshot(wpItemSnapshot(original));

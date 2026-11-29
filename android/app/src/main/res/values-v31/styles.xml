@@ -8,5 +8,8 @@
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
         <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:statusBarColor">@color/launch_background</item>
+        <item name="android:windowLightStatusBar">@bool/launch_status_bar_dark_icons</item>
+        <item name="android:enforceStatusBarContrast">false</item>
     </style>
 </resources>

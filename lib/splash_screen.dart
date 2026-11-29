@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'main.dart';
 
@@ -34,68 +35,86 @@ class _SplashScreenState extends State<SplashScreen> {
     if (provider == null) {
       return;
     }
-    precacheImage(provider, context, onError: (Object _, StackTrace? __) {
-      // نبود فایل داخلی نباید اسپلش را خراب کند؛ build خودش به نسخه شبکه برمیگردد.
-    });
+    precacheImage(
+      provider,
+      context,
+      onError: (Object _, StackTrace? __) {
+        // نبود فایل داخلی نباید اسپلش را خراب کند؛ build خودش به نسخه شبکه برمیگردد.
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final Color background = widget.config.splashBackgroundColor;
     final Color foreground = widget.config.splashTextColor;
+    final Brightness backgroundBrightness =
+        ThemeData.estimateBrightnessForColor(background);
 
-    return Material(
-      type: MaterialType.transparency,
-      child: ColoredBox(
-        color: background,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                SizedBox(
-                  width: _logoBox,
-                  height: _logoBox,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: _buildLogo(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  widget.config.splashBrandText,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: foreground,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                // چینش RTL: متن لودینگ سمت راست و نقطهها در سمت چپ آن.
-                Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        widget.config.splashLoadingText,
-                        style: TextStyle(
-                          color: foreground.withValues(alpha: 0.85),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      _PulsingDots(color: foreground),
-                    ],
-                  ),
-                ),
-              ],
+    final Widget content = Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: _logoBox,
+              height: _logoBox,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: _buildLogo(),
+              ),
             ),
-          ),
+            const SizedBox(height: 14),
+            Text(
+              widget.config.splashBrandText,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: foreground,
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            // چینش RTL: متن لودینگ سمت راست و نقطهها در سمت چپ آن.
+            Directionality(
+              textDirection: TextDirection.rtl,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    widget.config.splashLoadingText,
+                    style: TextStyle(
+                      color: foreground.withValues(alpha: 0.85),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _PulsingDots(color: foreground),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: background,
+        statusBarIconBrightness: backgroundBrightness == Brightness.light
+            ? Brightness.dark
+            : Brightness.light,
+        statusBarBrightness: backgroundBrightness,
+        systemStatusBarContrastEnforced: false,
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ColoredBox(
+          color: background,
+          child: SafeArea(child: content),
         ),
       ),
     );

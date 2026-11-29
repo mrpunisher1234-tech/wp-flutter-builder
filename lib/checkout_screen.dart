@@ -10,6 +10,7 @@ import 'addresses_screen.dart' show Province, UserAddress, latinDigits, normaliz
 import 'bazaar_payment.dart';
 import 'bank_payment.dart';
 import 'cart_screen.dart';
+import 'checkout_coupon.dart';
 import 'product_variations.dart';
 import 'commerce_rules.dart';
 import 'main.dart';
@@ -27,15 +28,19 @@ class WptfApiException implements Exception {
 /// کل فرآیند داخل اپ است و فقط صفحه امن خودِ درگاه در مرورگر گوشی باز میشود.
 /// پس از پرداخت، دیپ‌لینک (wptoflutter://payment-result) کاربر را به اپ برمیگرداند.
 class NativeCheckoutScreen extends StatefulWidget {
-  const NativeCheckoutScreen({super.key, required this.config});
+  const NativeCheckoutScreen({super.key, required this.config, this.initialCoupon});
 
   final AppConfig config;
+  final CheckoutCoupon? initialCoupon;
 
   @override
   State<NativeCheckoutScreen> createState() => _NativeCheckoutScreenState();
 }
 
 class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
+  static const String _totalMismatch =
+      'مبلغ سفارش با سبد خرید همخوان نیست. درگاه باز نشد؛ سبد را دوباره بررسی کنید.';
+
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _name = TextEditingController();
   final TextEditingController _phone = TextEditingController();
@@ -56,11 +61,18 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
   // سفارش ناتمام همین نشست | اگر درخواست پرداخت شکست بخورد، تلاش بعدی
   // سفارش pending تکراری نمی‌سازد و همان سفارش را دوباره استفاده می‌کند.
   PendingBankOrder? _pendingOrder;
-  int? _serverTotal;
 
   @override
   void initState() {
     super.initState();
+    final CheckoutCoupon? coupon = widget.initialCoupon;
+    if (coupon != null &&
+        widget.config.enableCoupons &&
+        widget.config.paymentGateway != 'bazaar') {
+      _coupon.text = coupon.code;
+      _appliedCode = coupon.code;
+      _discountAmount = coupon.discountAmount;
+    }
     _prefill();
   }
 
@@ -169,7 +181,6 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
     );
 
     int get _total {
-      if (_serverTotal != null) return _serverTotal!;
       final int value = _subtotal + _shipping - _discountAmount;
       return value > 0 ? value : 0;
     }
@@ -186,64 +197,32 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
       );
     }
 
-    /// بررسی زندهٔ کد تخفیف | فاکتور بدون رفرش فرم بهروز میشود.
-    Future<void> _applyCoupon() async {
-      final String code = _coupon.text.trim();
-      if (code.isEmpty) {
-        _notice('کد تخفیف را وارد کنید');
-        return;
-      }
-      setState(() => _applyingCoupon = true);
-      HttpClient? client;
-      try {
-        client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-        final HttpClientRequest request = await client.postUrl(
-          Uri.parse('${widget.config.effectiveApiBaseUrl}checkout/apply-coupon'),
-        )
-            .timeout(const Duration(seconds: 15));
-        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-        request.write(jsonEncode(<String, dynamic>{
-          'coupon_code': code,
-          'subtotal': _subtotal,
-          'items': <Map<String, dynamic>>[
-            for (final CartItem cartItem in CartManager.instance.items)
-              <String, dynamic>{
-                'product_id': cartItem.item.id,
-                'variation_id': cartItem.variationId,
-                'variation': cartItem.variationAttributes,
-                'quantity': cartItem.quantity,
-              },
-          ],
-        }));
-        final HttpClientResponse response = await request.close().timeout(
-          const Duration(seconds: 15),
-        );
-        final String raw = await response.transform(utf8.decoder).join()
-            .timeout(const Duration(seconds: 15));
-        final dynamic decoded = jsonDecode(raw);
-        if (!mounted) return;
-        if (response.statusCode == 200 &&
-            decoded is Map<String, dynamic> &&
-            decoded['valid'] == true) {
-          setState(() {
-            _appliedCode = code;
-            _discountAmount = (decoded['discount_amount'] as num?)?.toInt() ?? 0;
-        });
-        _notice((decoded['message'] as String?) ?? 'کد تخفیف اعمال شد');
-      } else {
-        setState(() {
-          _appliedCode = null;
-          _discountAmount = 0;
-        });
-        _notice(decoded is Map<String, dynamic> && decoded['message'] is String
-            ? decoded['message'] as String
-            : 'کد تخفیف نامعتبر است');
-      }
-    } catch (_) {
+  Future<void> _applyCoupon() async {
+    if (_applyingCoupon || _submitting) return;
+    final String code = _coupon.text.trim();
+    if (code.isEmpty) {
+      _notice('کد تخفیف را وارد کنید');
+      return;
+    }
+    setState(() => _applyingCoupon = true);
+    try {
+      final CheckoutCoupon coupon = await validateCheckoutCoupon(
+        apiBaseUrl: widget.config.effectiveApiBaseUrl,
+        code: code,
+        subtotal: _subtotal,
+        items: checkoutItemPayloads(CartManager.instance.items),
+      );
       if (!mounted) return;
+      setState(() {
+        _appliedCode = coupon.code;
+        _discountAmount = coupon.discountAmount;
+      });
+      _notice(coupon.message);
+    } on CouponRejected catch (error) {
+      _notice(error.message);
+    } catch (_) {
       _notice('خطا در بررسی کد تخفیف');
     } finally {
-      client?.close(force: true);
       if (mounted) {
         setState(() => _applyingCoupon = false);
       }
@@ -337,9 +316,8 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
   }
 
   /// ساخت سفارش رسمی ووکامرس | لینک درگاه | باز کردن Custom Tab بانک.
-  /// بدون هیچ پاپ‌آپ اضافه | دکمه خودش حالت لودینگ میگیرد و لینک که آماده شد مستقیم بانک باز میشود.
   Future<void> _submitAndPay() async {
-    if (_submitting) return;
+    if (_submitting || _applyingCoupon) return;
     // درگاه بازار | مسیر پرداخت درون‌برنامه‌ای.
     if (widget.config.paymentGateway == 'bazaar') {
       await _submitAndPayBazaar();
@@ -348,6 +326,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
     if (_submitting) {
       return;
     }
+    final int shownTotal = _total;
     setState(() => _submitting = true);
     BankPayments.instance.checkoutBusy = true;
 
@@ -394,14 +373,8 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
       }
       if (_pendingOrder == null) {
         if (!mounted || !_formKey.currentState!.validate()) return;
-        final PendingBankOrder created = await _createOrder(client, token);
-        _pendingOrder = PendingBankOrder(
-          id: created.id,
-          key: created.key,
-          total: created.total,
-          couponError: created.couponError,
-          fingerprint: _cartFingerprint(),
-        );
+        final PendingBankOrder created = await _createOrder(client, token, shownTotal);
+        _pendingOrder = created;
         // خطای کوپن قبلاً در دیالوگ حذف‌شده بود | حالا با اسنک‌بار میرسد | سفارش با قیمت ووکامرس معتبر است.
         if (mounted && created.couponError.isNotEmpty) {
           _notice(created.couponError);
@@ -413,17 +386,28 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
         order,
       );
       if (!mounted) return;
-      setState(() => _serverTotal = order.total);
+      if (order.total != shownTotal || _total != shownTotal) {
+        throw WptfApiException(_totalMismatch);
+      }
+      if (order.fingerprint != _cartFingerprint()) {
+        _notice('اطلاعات سفارش تغییر کرد؛ دوباره تلاش کنید.');
+        return;
+      }
 
-      // ۲) لینک درگاه | بدون دیالوگ تأیید اضافه | مستقیم بانک.
+      // ۲) دریافت لینک درگاه.
       final Map<String, dynamic> payment = await _requestPayment(
         client,
         order,
         token,
+        shownTotal,
       );
       if (payment['already_paid'] == true) {
         await _showBankSuccess(order, (payment['ref_id'] ?? '').toString());
         return;
+      }
+      if (!mounted) return;
+      if (_total != shownTotal || order.fingerprint != _cartFingerprint()) {
+        throw WptfApiException(_totalMismatch);
       }
       final String paymentUrl = payment['payment_url'] as String;
 
@@ -514,8 +498,26 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
     return buffer.toString();
   }
 
-  Future<PendingBankOrder> _createOrder(HttpClient client, String token) async {
+  Future<PendingBankOrder> _createOrder(
+    HttpClient client,
+    String token,
+    int expectedTotal,
+  ) async {
     final String fingerprint = _cartFingerprint();
+    final Map<String, dynamic> details = <String, dynamic>{
+      if (token.isNotEmpty) 'auth_token': token,
+      'expected_total': expectedTotal,
+      'name': _name.text.trim(),
+      'phone': normalizePhone(_phone.text),
+      'province': _stateCode,
+      'city': _city.text.trim(),
+      'address_1': _address.text.trim(),
+      'postcode': latinDigits(_postcode.text).replaceAll(RegExp(r'[^0-9]'), ''),
+      'note': _note.text.trim(),
+      if (widget.config.enableCoupons && _appliedCode != null)
+        'coupon_code': _appliedCode,
+      'items': checkoutItemPayloads(CartManager.instance.items),
+    };
     final String idempotencyKey = await BankPayments.instance
         .prepareIdempotencyKey(
       widget.config.effectiveApiBaseUrl,
@@ -529,24 +531,8 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
     );
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
     request.write(jsonEncode(<String, dynamic>{
-      if (token.isNotEmpty) 'auth_token': token,
+      ...details,
       'idempotency_key': idempotencyKey,
-      'name': _name.text.trim(),
-      'phone': normalizePhone(_phone.text),
-      'province': _stateCode,
-      'city': _city.text.trim(),
-      'address_1': _address.text.trim(),
-      'postcode': latinDigits(_postcode.text).replaceAll(RegExp(r'[^0-9]'), ''),
-      'note': _note.text.trim(),
-      if (widget.config.enableCoupons && _appliedCode != null)
-        'coupon_code': _appliedCode,
-      'items': <Map<String, dynamic>>[
-        for (final CartItem cartItem in CartManager.instance.items)
-          <String, dynamic>{
-            'product_id': cartItem.item.id,
-            'quantity': cartItem.quantity,
-          },
-      ],
     }));
     final HttpClientResponse response = await request.close().timeout(
       const Duration(seconds: 15),
@@ -564,11 +550,21 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
             : 'ثبت سفارش ناموفق بود | دوباره تلاش کنید',
       );
     }
-    return PendingBankOrder.fromMap(decoded);
+    if (num.tryParse('${decoded['total']}') != expectedTotal) {
+      throw WptfApiException(_totalMismatch);
+    }
+    return PendingBankOrder.fromMap(<String, dynamic>{
+      ...decoded,
+      'fingerprint': fingerprint,
+    });
   }
 
-  Future<Map<String, dynamic>> _requestPayment(HttpClient client,
-    PendingBankOrder order, String token) async {
+  Future<Map<String, dynamic>> _requestPayment(
+    HttpClient client,
+    PendingBankOrder order,
+    String token,
+    int expectedTotal,
+  ) async {
     final HttpClientRequest request = await client.postUrl(
       Uri.parse('${widget.config.effectiveApiBaseUrl}payment/request'),
         )
@@ -578,6 +574,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
     request.write(jsonEncode(<String, dynamic>{
       if (token.isNotEmpty) 'auth_token': token,
       'order_id': order.id,
+      'expected_total': expectedTotal,
         'order_key': order.key,
       }));
     final HttpClientResponse response = await request.close().timeout(
@@ -712,7 +709,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
-                  onPressed: _submitting ? null : _submitAndPay,
+                  onPressed: _submitting || _applyingCoupon ? null : _submitAndPay,
                   child: _submitting
                       ? const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -852,7 +849,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
           child: TextFormField(
             controller: _coupon,
             maxLength: 40,
-            enabled: _appliedCode == null,
+            enabled: _appliedCode == null && !_applyingCoupon && !_submitting,
             style: const TextStyle(fontSize: 13.5, color: Dk.text1),
             decoration: _decoration(_appliedCode == null
                 ? 'کد تخفیف را وارد کنید'
@@ -867,7 +864,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           ),
-          onPressed: _applyingCoupon
+          onPressed: _applyingCoupon || _submitting
               ? null
               : () {
                   if (_appliedCode == null) {
@@ -898,6 +895,7 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
 
   /// حذف کد تخفیف اعمالشده | لمس دکمه در حالت فعال.
   Widget _buildInvoice() {
+    final int shipping = _shipping;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -908,9 +906,13 @@ class _NativeCheckoutScreenState extends State<NativeCheckoutScreen> {
       child: Column(
         children: <Widget>[
           _invoiceRow('جمع اقلام (${toPersianDigits('${CartManager.instance.totalCount}')} کالا)', formatToman('$_subtotal')),
-          if (_shipping > 0 && widget.config.paymentGateway != 'bazaar') ...<Widget>[
+          if (widget.config.paymentGateway != 'bazaar') ...<Widget>[
             const SizedBox(height: 10),
-            _invoiceRow('هزینه ارسال', formatToman('$_shipping')),
+            _invoiceRow(
+              'هزینه ارسال',
+              shipping == 0 ? 'رایگان' : formatToman('$shipping'),
+              color: shipping == 0 ? Dk.success : null,
+            ),
           ],
           if (_discountAmount > 0) ...<Widget>[
             const SizedBox(height: 10),

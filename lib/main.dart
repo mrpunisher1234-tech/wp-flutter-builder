@@ -20,6 +20,8 @@ import 'payment_result_screen.dart';
 import 'recently_viewed.dart';
 import 'search_history.dart';
 import 'splash_screen.dart';
+import 'startup_sound.dart';
+import 'status_bar.dart';
 
 /// بنر اسلایدر خانه | تصویر + لینک مقصد (لینک خالی = کلیک‌ناپذیر).
 class NativeBanner {
@@ -68,6 +70,7 @@ class AppConfig {
     this.headerLogoUrl = '',
     this.headerLogoName = '',
     this.searchSuggestions = const <String>[],
+    this.startupSoundEnabled = false,
     this.reviewsRequireLogin = false,
     this.reviewsGuestPost = true,
     this.splashImageUrl = '',
@@ -147,6 +150,7 @@ class AppConfig {
   final String headerLogoUrl;
   final String headerLogoName;
   final List<String> searchSuggestions;
+  final bool startupSoundEnabled;
   final bool reviewsRequireLogin;
   final bool reviewsGuestPost;
   final String splashImageUrl;
@@ -324,6 +328,7 @@ class AppConfig {
       // همان چهار عبارت پرطرفدار که بیلد ابری داخل APK میپزد؛ از این پس
       // صفحه جستجو حتی بدون شبکه و در اولین فریم هم آنها را دارد.
       searchSuggestions: parseSuggestions(map['search_suggestions']),
+      startupSoundEnabled: map['startup_sound_enabled'] == true,
       supportStoreName: ((supportBlock['store_name'] as String?) ?? '').trim(),
       supportStorePhone: ((supportBlock['store_phone'] as String?) ?? '')
           .trim(),
@@ -439,6 +444,10 @@ class AppConfig {
         }
       }
       final Map<String, dynamic> cached = <String, dynamic>{};
+      final bool? startupSound = prefs.getBool('wptf_startup_sound_enabled');
+      if (startupSound != null) {
+        cached['startup_sound_enabled'] = startupSound;
+      }
       final Map<String, dynamic> cachedApp = <String, dynamic>{};
       final Map<String, dynamic> cachedIcon = <String, dynamic>{};
       final Map<String, dynamic> cachedSplash = <String, dynamic>{};
@@ -569,6 +578,9 @@ class AppConfig {
       headerLogoUrl: headerLogoUrl,
       headerLogoName: headerLogoName,
       searchSuggestions: searchSuggestions,
+      startupSoundEnabled: map['startup_sound_enabled'] is bool
+          ? map['startup_sound_enabled'] as bool
+          : startupSoundEnabled,
       reviewsRequireLogin: reviewsRequireLogin,
       reviewsGuestPost: reviewsGuestPost,
       splashImageUrl: AppConfig.mapEmulatorUrl(
@@ -725,6 +737,7 @@ class AppConfig {
       searchSuggestions: decoded.containsKey('search_suggestions')
           ? AppConfig.parseSuggestions(decoded['search_suggestions'])
           : searchSuggestions,
+      startupSoundEnabled: startupSoundEnabled,
       reviewsRequireLogin: decoded['reviews_require_login'] == true,
       reviewsGuestPost: decoded['reviews_guest_post'] != false,
       sliderInterval:
@@ -875,6 +888,9 @@ class AppConfig {
   Future<void> cacheSplash() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
+      if (isNative) {
+        await prefs.setBool('wptf_startup_sound_enabled', startupSoundEnabled);
+      }
       await prefs.setString('wptf_app_icon_url', appIconUrl);
       await prefs.setString('wptf_splash_url', splashImageUrl);
       await prefs.setString('wptf_splash_logo_url', splashLogoUrl);
@@ -963,9 +979,11 @@ class WpToFlutterApp extends StatelessWidget {
           seedColor: config.primaryColor,
           surface: Colors.white,
         ).copyWith(primary: config.primaryColor),
-        appBarTheme: AppBarTheme(
-          backgroundColor: config.primaryColor,
-          foregroundColor: Colors.white,
+        appBarTheme: const AppBarThemeData(
+          backgroundColor: Colors.white,
+          foregroundColor: Dk.text1,
+          surfaceTintColor: Colors.transparent,
+          systemOverlayStyle: whiteStatusBarStyle,
         ),
         // حذف هاله قهوه‌ای Material 3 | surfaceTint روی مودال/دیالوگ اعمال نمیشود.
         snackBarTheme: const SnackBarThemeData(
@@ -1022,6 +1040,13 @@ class _SplashGateState extends State<_SplashGate>
   StreamSubscription<Uri>? _linkSub;
   final Set<String> _handledPaymentLinks = <String>{};
   final Set<String> _paymentLinksInFlight = <String>{};
+
+  /// تنظیم ۱۸ | شناسه‌های پرداختِ نمایش‌داده‌شده در SharedPreferences ذخیره
+  /// می‌شوند تا Hot Restart یا Intent کهنهٔ اندروید دوباره صفحهٔ «سفارش شما
+  /// دریافت شد» را باز نکند | سفارش تازه با order_id تازه همچنان باز می‌شود.
+  static const String _handledLinksStorageKey = 'wptf_handled_payment_links_v1';
+  static const int _handledLinksLimit = 50;
+  late final Future<void> _handledLinksReady = _loadHandledPaymentLinks();
   late AppConfig _current;
   AppConfig? _pending;
   bool _minimumElapsed = false;
@@ -1076,6 +1101,16 @@ class _SplashGateState extends State<_SplashGate>
           }
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed) {
+            unawaited(
+              playStartupSound(
+                enabled: _current.startupSoundEnabled,
+                isNative: _current.isNative,
+              ),
+            );
+          }
           unawaited(_maybeShowAnnouncement().whenComplete(() => _maybeShowCartReminder()));
         });
       });
@@ -1101,6 +1136,31 @@ class _SplashGateState extends State<_SplashGate>
   }
 
   /// رهگیری دیپ‌لینک نتیجه پرداخت | مرورگرِ درگاه بعد از تأیید به اپ برمیگردد.
+  Future<void> _loadHandledPaymentLinks() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<String> stored =
+          prefs.getStringList(_handledLinksStorageKey) ?? const <String>[];
+      _handledPaymentLinks.addAll(stored);
+    } catch (_) {}
+  }
+
+  Future<void> _rememberHandledPaymentLink(String identity) async {
+    _handledPaymentLinks.add(identity);
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<String> stored =
+          prefs.getStringList(_handledLinksStorageKey) ?? <String>[];
+      if (!stored.contains(identity)) {
+        stored.add(identity);
+        while (stored.length > _handledLinksLimit) {
+          stored.removeAt(0);
+        }
+        await prefs.setStringList(_handledLinksStorageKey, stored);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _listenDeepLinks() async {
     try {
       final AppLinks links = AppLinks();
@@ -1108,6 +1168,7 @@ class _SplashGateState extends State<_SplashGate>
         (Uri uri) => _handlePaymentDeepLink(uri),
         onError: (Object error) {},
       );
+      await _handledLinksReady;
       final Uri? initialLink = await links.getInitialLink();
       if (initialLink != null && mounted) {
         WidgetsBinding.instance.addPostFrameCallback(
@@ -1123,6 +1184,7 @@ class _SplashGateState extends State<_SplashGate>
         _paymentLinksInFlight.isNotEmpty) {
       return;
     }
+    await _handledLinksReady;
     try {
       final BankOrderStatus? result = await BankPayments.instance.reconcile(
         _current.effectiveApiBaseUrl,
@@ -1151,6 +1213,7 @@ class _SplashGateState extends State<_SplashGate>
 
   /// نتیجه پرداخت از مرورگر رسید | سبد در موفقیت خالی و صفحه نتیجه باز میشود.
   Future<void> _handlePaymentDeepLink(Uri uri) async {
+    await _handledLinksReady;
     final String scheme = _current.deepLinkScheme.trim().isEmpty
         ? 'wptoflutter'
         : _current.deepLinkScheme.trim();
@@ -1168,15 +1231,23 @@ class _SplashGateState extends State<_SplashGate>
         int.tryParse(uri.queryParameters['order_id'] ?? '') ?? 0;
     if (status == 'success' && orderId <= 0) return;
     final String identity = orderId > 0 ? '$orderId:$status' : uri.toString();
-    if (!mounted ||
-        _handledPaymentLinks.contains(identity) ||
-        !_paymentLinksInFlight.add(identity)) {
+    if (!mounted) return;
+    if (_handledPaymentLinks.contains(identity)) {
+      // قبلاً نمایش داده شده | فقط وضعیت انبار را بی‌صدا مصرف کن.
+      if (status == 'success' && orderId > 0) {
+        unawaited(
+          BankPayments.instance
+              .complete(_current.effectiveApiBaseUrl, orderId)
+              .catchError((Object _) => false),
+        );
+      }
       return;
     }
+    if (!_paymentLinksInFlight.add(identity)) return;
     try {
       unawaited(closeInAppWebView().catchError((Object error) {}));
       if (status == 'success') {
-        _handledPaymentLinks.add(identity);
+        unawaited(_rememberHandledPaymentLink(identity));
       }
       final PageRoute<void> resultRoute = PageRouteBuilder<void>(
         pageBuilder: (context, animation, secondaryAnimation) =>
@@ -1672,7 +1743,7 @@ class _WebViewHomeScreenState extends State<WebViewHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
+    final Widget screen = PopScope(
       canPop: false,
       onPopInvokedWithResult: (bool didPop, Object? result) async {
         if (didPop) return;
@@ -1712,6 +1783,7 @@ class _WebViewHomeScreenState extends State<WebViewHomeScreen> {
         ),
       ),
     );
+    return WhiteStatusBar(child: screen);
   }
 }
 

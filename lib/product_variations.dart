@@ -93,3 +93,15 @@ String variationCartKey(int productId, WpVariation? variation) {
   }
   return '$productId:${variation?.id ?? 0}:${entries.join('|')}';
 }
+
+List<Map<String, dynamic>> checkoutItemPayloads(List<dynamic> items) {
+  return items.map((dynamic raw) {
+    final dynamic cartItem = raw;
+    return <String, dynamic>{
+      'product_id': cartItem.item.id,
+      'variation_id': cartItem.variationId,
+      'variation': cartItem.variationAttributes,
+      'quantity': cartItem.quantity,
+    };
+  }).toList(growable: false);
+}

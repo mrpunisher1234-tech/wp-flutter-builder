@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'main.dart';
 import 'native_mode.dart';
 import 'addresses_screen.dart' show latinDigits, normalizePhone;
+import 'skeleton.dart';
 
 /// پشتیبانی و تماس با ما | اطلاعات فروشگاه (از تنظیم نیتیو ۱۲) + فرم شرح مشکل.
 /// پیام‌ها روی سرور در wptf_support_messages ذخیره و در کارت ۱۲ ادمین نمایش داده می‌شوند.
@@ -26,6 +27,7 @@ class _SupportScreenState extends State<SupportScreen> {
   late final TextEditingController _name;
   late final TextEditingController _phone;
   late final TextEditingController _message;
+  late final Future<AppConfig> _faqConfig;
 
   bool _sending = false;
   bool _sent = false;
@@ -37,6 +39,11 @@ class _SupportScreenState extends State<SupportScreen> {
     _phone = TextEditingController();
     _message = TextEditingController();
     _prefill();
+    final AppConfig config = widget.config;
+    _faqConfig = config.refreshRemoteSettings().timeout(
+      const Duration(seconds: 4),
+      onTimeout: () => config,
+    );
   }
 
   @override
@@ -166,104 +173,15 @@ class _SupportScreenState extends State<SupportScreen> {
                 config: widget.config,
                 onCopyPhone: _contactStore,
               ),
-            // تنظیم ۲۷ | نوار زمان ارسال + پرسش‌های متداول.
-            if (widget.config.faqEnabled &&
-                widget.config.shippingEtaText.isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Dk.border),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.local_shipping_outlined,
-                      size: 18,
-                      color: widget.config.primaryColor,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.config.shippingEtaText,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: Dk.text1,
-                          height: 1.6,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (widget.config.faqEnabled &&
-                widget.config.faqItems.isNotEmpty) ...<Widget>[
-              const Text(
-                'پرسش‌های متداول',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: Dk.text1,
-                ),
-              ),
-              const SizedBox(height: 8),
-              for (final Map<String, String> item in widget.config.faqItems)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Theme(
-                    data: Theme.of(context).copyWith(
-                      dividerColor: Colors.transparent,
-                    ),
-                    child: ExpansionTile(
-                      tilePadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                      ),
-                      childrenPadding: const EdgeInsets.fromLTRB(
-                        12,
-                        0,
-                        12,
-                        10,
-                      ),
-                      collapsedBackgroundColor: Colors.white,
-                      backgroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        side: const BorderSide(color: Dk.border),
-                      ),
-                      collapsedShape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        side: const BorderSide(color: Dk.border),
-                      ),
-                      iconColor: Dk.text2,
-                      collapsedIconColor: Dk.text2,
-                      title: Text(
-                        item['question'] ?? '',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: Dk.text1,
-                        ),
-                      ),
-                      children: <Widget>[
-                        Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: Text(
-                            item['answer'] ?? '',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: Dk.text2,
-                              height: 1.8,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 10),
-            ],
+            FutureBuilder<AppConfig>(
+              future: _faqConfig,
+              builder: (BuildContext context, AsyncSnapshot<AppConfig> snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const _SupportFaqSkeleton();
+                }
+                return _SupportFaq(config: snapshot.data ?? widget.config);
+              },
+            ),
             if (_sent) ...<Widget>[
               Container(
                 padding: const EdgeInsets.all(16),
@@ -416,6 +334,142 @@ class _SupportScreenState extends State<SupportScreen> {
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
         borderSide: const BorderSide(color: Dk.border),
+      ),
+    );
+  }
+}
+
+class _SupportFaq extends StatelessWidget {
+  const _SupportFaq({required this.config});
+
+  final AppConfig config;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!config.faqEnabled) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (config.shippingEtaText.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Dk.border),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  Icons.local_shipping_outlined,
+                  size: 18,
+                  color: config.primaryColor,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    config.shippingEtaText,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Dk.text1,
+                      height: 1.6,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (config.faqItems.isNotEmpty) ...<Widget>[
+          const Text(
+            'پرسش‌های متداول',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              color: Dk.text1,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: Column(
+              children: <Widget>[
+                for (final Map<String, String> item in config.faqItems)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: ExpansionTile(
+                      tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+                      childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                      collapsedBackgroundColor: Colors.white,
+                      backgroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: const BorderSide(color: Dk.border),
+                      ),
+                      collapsedShape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: const BorderSide(color: Dk.border),
+                      ),
+                      iconColor: Dk.text2,
+                      collapsedIconColor: Dk.text2,
+                      title: Text(
+                        item['question'] ?? '',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: Dk.text1,
+                        ),
+                      ),
+                      children: <Widget>[
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            item['answer'] ?? '',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Dk.text2,
+                              height: 1.8,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
+}
+
+class _SupportFaqSkeleton extends StatelessWidget {
+  const _SupportFaqSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'در حال بارگذاری پرسش‌های متداول',
+      liveRegion: true,
+      child: TickerMode(
+        enabled: !MediaQuery.disableAnimationsOf(context),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const SkeletonBox(height: 44, radius: 10),
+            const SizedBox(height: 10),
+            const SkeletonBox(width: 106, height: 14, radius: 4),
+            const SizedBox(height: 8),
+            for (int index = 0; index < 3; index++) ...<Widget>[
+              const SkeletonBox(height: 56, radius: 8),
+              const SizedBox(height: 8),
+            ],
+            const SizedBox(height: 10),
+          ],
+        ),
       ),
     );
   }
