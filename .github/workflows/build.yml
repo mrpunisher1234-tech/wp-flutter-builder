@@ -108,9 +108,11 @@ on:
 permissions:
   contents: write
 
+# هر بیلد گروه مال خودش را دارد | با گروه سراسری، سومی که وارد میشد دومی را در صف لغو میکرد.
 concurrency:
-  group: wp-to-flutter-build-factory
+  group: wptf-${{ inputs.claim_key || github.event.client_payload.build.claim_key || github.event.client_payload.claim_key || github.run_id }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:

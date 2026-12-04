@@ -1,0 +1,671 @@
+name: WP to Flutter iOS Build Engine
+run-name: ${{ inputs.claim_key && format('WPTF Build / {0}', inputs.claim_key) || 'WP to Flutter iOS Build Engine' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      claim_key:
+        description: 'Fresh 32-character hexadecimal build claim'
+        type: string
+        required: false
+        default: ''
+      build_payload:
+        description: 'Complete JSON build envelope'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+# هر بیلد گروه مال خودش را دارد | بیلدهای همزمان (اندروید و iOS) همدیگر را لغو نمیکنند.
+concurrency:
+  group: wptf-ios-${{ inputs.claim_key || github.run_id }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  build:
+    name: Compile & Publish iOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      APP_NAME: ${{ fromJSON(inputs.build_payload || '{}').build.app_name || 'Demo App' }}
+      SITE_URL: ${{ fromJSON(inputs.build_payload || '{}').build.site_url || 'https://example.com' }}
+      PRIMARY_COLOR: ${{ fromJSON(inputs.build_payload || '{}').build.primary_color || '#2271b1' }}
+      BUILD_FORMAT: ${{ fromJSON(inputs.build_payload || '{}').build.build_format || 'ios' }}
+      RENDER_MODE: ${{ fromJSON(inputs.build_payload || '{}').build.render_mode || 'webview' }}
+      API_BASE_URL: ${{ fromJSON(inputs.build_payload || '{}').build.api_base_url || '' }}
+      PACKAGE_NAME: ${{ fromJSON(inputs.build_payload || '{}').build.package_name || '' }}
+      APP_ICON_URL: ${{ fromJSON(inputs.build_payload || '{}').build.app_icon_url || '' }}
+      LAUNCHER_ICON_URL: ${{ fromJSON(inputs.build_payload || '{}').build.launcher_icon_url || fromJSON(inputs.build_payload || '{}').build.app_icon_url || '' }}
+      SPLASH_SHOW_LOGO: ${{ contains(toJSON(fromJSON(inputs.build_payload || '{}').build), '"splash_show_logo"') && format('{0}', fromJSON(inputs.build_payload || '{}').build.splash_show_logo) || 'true' }}
+      STARTUP_SOUND: ${{ contains(toJSON(fromJSON(inputs.build_payload || '{}').build), '"startup_sound_enabled"') && format('{0}', fromJSON(inputs.build_payload || '{}').build.startup_sound_enabled) || 'false' }}
+      SPLASH_IMAGE_URL: ${{ fromJSON(inputs.build_payload || '{}').build.splash_image_url || '' }}
+      SPLASH_SITE_ICON: ${{ fromJSON(inputs.build_payload || '{}').build.splash_site_icon || '' }}
+      SPLASH_LOGO_URL: ${{ fromJSON(inputs.build_payload || '{}').build.splash_logo_url || fromJSON(inputs.build_payload || '{}').build.splash_image_url || fromJSON(inputs.build_payload || '{}').build.splash_site_icon || '' }}
+      SPLASH_SITE_NAME: ${{ fromJSON(inputs.build_payload || '{}').build.splash_site_name || '' }}
+      SPLASH_BG_COLOR: ${{ fromJSON(inputs.build_payload || '{}').build.splash_bg_color || '' }}
+      SPLASH_TEXT: ${{ fromJSON(inputs.build_payload || '{}').build.splash_text || '' }}
+      SPLASH_TEXT_COLOR: ${{ fromJSON(inputs.build_payload || '{}').build.splash_text_color || '#ffffff' }}
+      SEARCH_SUGGESTIONS: ${{ fromJSON(inputs.build_payload || '{}').build.search_suggestions || '[]' }}
+    steps:
+      - name: Validate Workflow Dispatch Payload
+        env:
+          INPUT_BUILD_PAYLOAD: ${{ inputs.build_payload }}
+          INPUT_CLAIM_KEY: ${{ inputs.claim_key }}
+        run: |
+          python3 -c '
+          import base64, json, os, re, sys
+          source = os.environ.get("INPUT_BUILD_PAYLOAD", "")
+          claim = os.environ.get("INPUT_CLAIM_KEY", "")
+          def reject():
+              print("::error::Invalid build request; configuration details suppressed.")
+              sys.exit(1)
+          if not source:
+              if claim:
+                  reject()
+              sys.exit(0)
+          try:
+              envelope = json.loads(source)
+              if not isinstance(envelope, dict) or set(envelope) != {"build"}:
+                  reject()
+              payload = envelope["build"]
+              fields = {"license_key", "build_format", "render_mode", "app_name", "site_url",
+                        "primary_color", "api_base_url", "keystore_b64", "keystore_pass", "key_alias",
+                        "package_name", "app_icon_url", "app_icon_id", "launcher_icon_url",
+                        "splash_show_logo", "splash_logo_url", "splash_image_url", "splash_site_icon",
+                        "splash_site_name", "splash_bg_color", "splash_text", "splash_text_color",
+                        "search_suggestions", "claim_key"}
+              optional = {"startup_sound_enabled"}
+              if not isinstance(payload, dict) or not fields <= set(payload) <= fields | optional:
+                  reject()
+              if "startup_sound_enabled" in payload and type(payload["startup_sound_enabled"]) is not bool:
+                  reject()
+              if not re.fullmatch(r"[a-f0-9]{32}", claim) or payload["claim_key"] != claim:
+                  reject()
+              serialized = json.dumps({"claim_key": claim, "build_payload": source}, ensure_ascii=False, separators=(",", ":"))
+              if len(serialized) > 65535:
+                  reject()
+              for field in fields - {"splash_show_logo", "app_icon_id"}:
+                  if not isinstance(payload[field], str):
+                      reject()
+              if type(payload["splash_show_logo"]) is not bool or type(payload["app_icon_id"]) is not int or payload["app_icon_id"] < 0:
+                  reject()
+              if payload["build_format"] != "ios" or payload["render_mode"] not in {"native", "webview"}:
+                  reject()
+              for field in {"license_key", "app_name", "site_url", "package_name"}:
+                  if not payload[field].strip():
+                      reject()
+              if payload["render_mode"] == "native" and not payload["api_base_url"].strip():
+                  reject()
+              # The Android keystore is optional here: the IPA is unsigned and Sibapp signs it; only validate one when sent.
+              if payload["keystore_b64"].strip():
+                  signing = base64.b64decode(payload["keystore_b64"], validate=True)
+                  if len(signing) < 128 or signing[0] != 0x30:
+                      reject()
+              suggestions = json.loads(payload["search_suggestions"])
+              if not isinstance(suggestions, list) or len(suggestions) > 4 or any(not isinstance(value, str) or len(value) > 256 for value in suggestions):
+                  reject()
+          except (ValueError, TypeError, KeyError):
+              reject()
+          '
+
+      - name: 'Security Guard: Verify Build License'
+        env:
+          LICENSE_KEY: ${{ fromJSON(inputs.build_payload || '{}').build.license_key }}
+        run: |
+          echo "Verifying build license..."
+          if [ -z "$LICENSE_KEY" ]; then
+            echo "::error::SECURITY ERROR: No license key was provided. Build request rejected."
+            exit 1
+          fi
+          if [ "$LICENSE_KEY" != 'wptf_secure_build_2026' ]; then
+            echo "::error::SECURITY ERROR: Invalid build license key."
+            exit 1
+          fi
+          echo "License verified OK."
+
+      - name: 'Ignore Android Signing Material (iOS is unsigned)'
+        env:
+          KEYSTORE_B64: ${{ fromJSON(inputs.build_payload || '{}').build.keystore_b64 || '' }}
+          KEYSTORE_PASS: ${{ fromJSON(inputs.build_payload || '{}').build.keystore_pass || '' }}
+          KEY_ALIAS: ${{ fromJSON(inputs.build_payload || '{}').build.key_alias || '' }}
+        run: |
+          # فایل IPA بدون امضای اپل ساخته میشود | کلید امضای اندروید هیچوقت روی دیسک رانر نوشته نمیشود.
+          [ -z "$KEYSTORE_B64" ] || echo "::add-mask::$KEYSTORE_B64"
+          [ -z "$KEYSTORE_PASS" ] || echo "::add-mask::$KEYSTORE_PASS"
+          [ -z "$KEY_ALIAS" ] || echo "::add-mask::$KEY_ALIAS"
+          echo "Android keystore ignored; the IPA stays unsigned for Sibapp to sign."
+
+      - name: 'Normalize Build Format'
+        run: |
+          FORMAT="$(printf '%s' "$BUILD_FORMAT" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          case "$FORMAT" in
+            ios) ;;
+            *) echo "::error::This engine only builds iOS (build_format=ios); received '${FORMAT}'."; exit 1 ;;
+          esac
+          echo "BUILD_FORMAT=$FORMAT" >> "$GITHUB_ENV"
+
+      - name: 'Normalize Brand Flags (boolean + HEX)'
+        run: |
+          # WordPress sends splash_show_logo as 1/0 while workflow_dispatch sends true/false.
+          RAW_LOGO="$(printf '%s' "$SPLASH_SHOW_LOGO" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          case "$RAW_LOGO" in
+            1|true|yes|on) SPLASH_LOGO_ENABLED='true' ;;
+            *) SPLASH_LOGO_ENABLED='false' ;;
+          esac
+          echo "SPLASH_LOGO_ENABLED=$SPLASH_LOGO_ENABLED" >> "$GITHUB_ENV"
+
+          # Accepts "#RRGGBB", "RRGGBB" and "#RGB"; prints "#rrggbb" or nothing at all.
+          normalize_hex() {
+            VALUE="$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            case "$VALUE" in \#*) VALUE="${VALUE#\#}" ;; esac
+            case "$VALUE" in
+              [0-9a-f][0-9a-f][0-9a-f]) VALUE="$(printf '%s' "$VALUE" | sed -E 's/(.)(.)(.)/\1\1\2\2\3\3/')" ;;
+            esac
+            if printf '%s' "$VALUE" | grep -Eq '^[0-9a-f]{6}$'; then printf '#%s' "$VALUE"; fi
+          }
+
+          SAFE_BG="$(normalize_hex "$SPLASH_BG_COLOR")"
+          if [ -z "$SAFE_BG" ]; then SAFE_BG="$(normalize_hex "$PRIMARY_COLOR")"; fi
+          if [ -z "$SAFE_BG" ]; then SAFE_BG='#2271b1'; fi
+          echo "SPLASH_BG_HEX=$SAFE_BG" >> "$GITHUB_ENV"
+
+          SAFE_FG="$(normalize_hex "$SPLASH_TEXT_COLOR")"
+          if [ -z "$SAFE_FG" ]; then SAFE_FG='#ffffff'; fi
+          echo "SPLASH_TEXT_HEX=$SAFE_FG" >> "$GITHUB_ENV"
+
+          SAFE_PRIMARY="$(normalize_hex "$PRIMARY_COLOR")"
+          if [ -z "$SAFE_PRIMARY" ]; then SAFE_PRIMARY='#2271b1'; fi
+          echo "PRIMARY_COLOR_HEX=$SAFE_PRIMARY" >> "$GITHUB_ENV"
+
+          echo "Splash logo enabled: $SPLASH_LOGO_ENABLED | background: $SAFE_BG | text: $SAFE_FG"
+
+          # عبارتهای پرطرفدار جستجو | باید آرایهٔ JSON معتبر باشد وگرنه --argjson
+          # کل استپ ساخت config.json را شکست میدهد.
+          SUGGESTIONS_JSON="${SEARCH_SUGGESTIONS:-[]}"
+          if printf '%s' "$SUGGESTIONS_JSON" | jq -e 'type == "array" and length <= 4 and all(.[]; type == "string" and length <= 256)' >/dev/null 2>&1; then
+            SUGGESTIONS_JSON="$(printf '%s' "$SUGGESTIONS_JSON" | jq -c '.[0:4]')"
+          else
+            echo "::warning::search_suggestions was not a valid string array, ignoring it."
+            SUGGESTIONS_JSON='[]'
+          fi
+          echo "SEARCH_SUGGESTIONS_JSON=$SUGGESTIONS_JSON" >> "$GITHUB_ENV"
+          echo "Search suggestions: $SUGGESTIONS_JSON"
+
+      - name: 'Sanitize Brand Name'
+        env:
+          RAW_APP_NAME: ${{ env.APP_NAME }}
+        run: |
+          SAFE_NAME="$(python3 -c 'import os; print(" ".join(os.environ.get("RAW_APP_NAME", "").split())[:60])')"
+          if [ -z "$SAFE_NAME" ]; then
+            SAFE_NAME="Demo App"
+          fi
+          echo "APP_NAME=$SAFE_NAME" >> "$GITHUB_ENV"
+          # سیباپ عنوان را حداکثر ۳۰ نویسه میپذیرد | نام زیر آیکون iOS همان عنوان کوتاهشده است.
+          IOS_NAME="$(SAFE_NAME="$SAFE_NAME" python3 -c 'import os; name = os.environ.get("SAFE_NAME", "")[:30].strip(); print(name or "App")')"
+          echo "IOS_APP_NAME=$IOS_NAME" >> "$GITHUB_ENV"
+
+      - name: 'Derive Bundle Identifier (per-site, iOS-safe)'
+        env:
+          RAW_PACKAGE: ${{ env.PACKAGE_NAME }}
+        run: |
+          DERIVED="$(python3 -c '
+          import os, re
+          raw = re.sub(r"\s+", "", os.environ.get("RAW_PACKAGE", "")).lower()
+          reserved = set("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import in instanceof int interface is long native new package private protected public return short static strictfp super switch synchronized this throw throws trait transient try var void volatile while true false null".split())
+          valid = re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+", raw or "") and all(part not in reserved for part in raw.split("."))
+          print("PACKAGE_NAME=" + (raw if valid else "ir.wptoflutter.app"))
+          ')"
+          echo "$DERIVED" >> "$GITHUB_ENV"
+          PACKAGE="${DERIVED#PACKAGE_NAME=}"
+          # شناسهٔ بسته اندروید زیرخط دارد ولی CFBundleIdentifier فقط حرف، رقم، خط تیره و نقطه میپذیرد.
+          IOS_BUNDLE_ID="$(printf '%s' "$PACKAGE" | tr '_' '-')"
+          if ! printf '%s' "$IOS_BUNDLE_ID" | grep -Eq '^[a-z0-9-]+(\.[a-z0-9-]+)+$'; then
+            echo "::error::Could not derive a valid iOS bundle identifier from '${PACKAGE}'."
+            exit 1
+          fi
+          echo "IOS_BUNDLE_ID=$IOS_BUNDLE_ID" >> "$GITHUB_ENV"
+
+      - name: 'Checkout Source'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 'Setup Flutter (stable channel)'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.38.9'
+          cache: true
+
+      - name: 'Precache iOS Engine Artifacts'
+        run: flutter precache --ios
+
+      - name: 'Inject Dynamic Payload into assets/config.json'
+        run: |
+          STARTUP_SOUND_JSON=false
+          case "$RENDER_MODE:$STARTUP_SOUND" in
+            native:true|native:1) STARTUP_SOUND_JSON=true ;;
+          esac
+          jq -n \
+            --arg app_name "$APP_NAME" \
+            --arg site_url "$SITE_URL" \
+            --arg primary_color "$PRIMARY_COLOR_HEX" \
+            --arg render_mode "$RENDER_MODE" \
+            --arg api_base_url "$API_BASE_URL" \
+            --arg app_icon_url "$LAUNCHER_ICON_URL" \
+            --arg splash_logo_url "$SPLASH_LOGO_URL" \
+            --argjson splash_show_logo "$SPLASH_LOGO_ENABLED" \
+            --arg splash_image_url "$SPLASH_IMAGE_URL" \
+            --arg splash_site_icon "$SPLASH_SITE_ICON" \
+            --arg splash_site_name "$SPLASH_SITE_NAME" \
+            --arg splash_bg_color "$SPLASH_BG_HEX" \
+            --arg splash_text "$SPLASH_TEXT" \
+            --arg splash_text_color "$SPLASH_TEXT_HEX" \
+            --argjson search_suggestions "$SEARCH_SUGGESTIONS_JSON" \
+            --argjson startup_sound_enabled "$STARTUP_SOUND_JSON" \
+            '{
+              app_name: $app_name,
+              site_url: $site_url,
+              primary_color: $primary_color,
+              render_mode: $render_mode,
+              api_base_url: $api_base_url,
+              app_icon_url: $app_icon_url,
+              search_suggestions: $search_suggestions,
+              startup_sound_enabled: $startup_sound_enabled,
+              splash_logo_bundled: false,
+              splash_logo_bundled_url: "",
+              app: {
+                icon: { url: $app_icon_url },
+                splash: {
+                  show_logo: $splash_show_logo,
+                  url: $splash_image_url,
+                  logo_url: $splash_logo_url,
+                  site_icon_url: $splash_site_icon,
+                  site_name: $splash_site_name,
+                  bg_color: $splash_bg_color,
+                  text: $splash_text,
+                  text_color: $splash_text_color
+                }
+              },
+              splash: {
+                show_logo: $splash_show_logo,
+                url: $splash_image_url,
+                logo_url: $splash_logo_url,
+                site_icon_url: $splash_site_icon,
+                site_name: $splash_site_name,
+                bg_color: $splash_bg_color,
+                text: $splash_text,
+                text_color: $splash_text_color
+              }
+            }' \
+            > assets/config.json
+          echo "--- assets/config.json ---"
+          cat assets/config.json
+
+      - name: 'Generate iOS Scaffolding (flutter create)'
+        run: flutter create --platforms=ios --org com.wptoflutter --project-name wp_flutter_app .
+
+      - name: 'Download Brand Assets (launcher icon + splash logo)'
+        run: |
+          mkdir -p /tmp/wptf
+          # Fetches a remote image. Decoding is checked later by Pillow (macOS runners ship no ImageMagick).
+          fetch_asset() {
+            ASSET_URL="$1"
+            ASSET_DEST="$2"
+            if [ -z "$ASSET_URL" ]; then
+              return 1
+            fi
+            case "$ASSET_URL" in
+              http://*|https://*) ;;
+              *) ASSET_URL="https://$ASSET_URL" ;;
+            esac
+            if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 90 \
+               -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' \
+               -H 'Accept: image/*,*/*;q=0.8' \
+               "$ASSET_URL" -o "$ASSET_DEST"; then
+              echo "::warning::Download failed: $ASSET_URL"
+              rm -f "$ASSET_DEST"
+              return 1
+            fi
+            if [ ! -s "$ASSET_DEST" ]; then
+              echo "::warning::Empty download: $ASSET_URL"
+              rm -f "$ASSET_DEST"
+              return 1
+            fi
+            echo "Downloaded: $ASSET_URL"
+            return 0
+          }
+
+          # Splash logo first so it can double as the launcher-icon fallback.
+          fetch_asset "$SPLASH_LOGO_URL" /tmp/wptf/splash_logo_raw || true
+          fetch_asset "$LAUNCHER_ICON_URL" /tmp/wptf/launcher_raw || true
+
+      - name: 'Setup Pillow (icon + launch image renderer)'
+        run: |
+          # رانرهای مک ImageMagick ندارند | Pillow با چرخ آمادهٔ مک نصب میشود و نیاز به کامپایل ندارد.
+          python3 -m venv /tmp/wptf-venv
+          /tmp/wptf-venv/bin/python -m pip install --disable-pip-version-check --no-input --quiet 'pillow>=11,<14'
+          /tmp/wptf-venv/bin/python -c 'import PIL; print("Pillow", PIL.__version__)'
+
+      - name: 'Render iOS App Icon (1024, no alpha) + Launch Image'
+        run: |
+          /tmp/wptf-venv/bin/python <<'PY'
+          import json, os, pathlib, sys
+          from PIL import Image, ImageOps
+
+          LANCZOS = Image.Resampling.LANCZOS
+          work = pathlib.Path("/tmp/wptf")
+          assets = pathlib.Path("ios/Runner/Assets.xcassets")
+          env_file = os.environ["GITHUB_ENV"]
+
+
+          def export(name, value):
+              with open(env_file, "a", encoding="utf-8") as handle:
+                  handle.write(f"{name}={value}\n")
+
+
+          def decode(path):
+              """Opens an image and forces a full decode so a broken file is rejected here, not by Xcode."""
+              if not path.is_file() or path.stat().st_size == 0:
+                  return None
+              try:
+                  with Image.open(path) as probe:
+                      probe.load()
+              except Exception:
+                  return None
+              image = ImageOps.exif_transpose(Image.open(path))
+              image.load()
+              return image.convert("RGBA")
+
+
+          def trimmed(image):
+              """Cuts fully transparent padding so the brand mark fills the tile (parity with Android)."""
+              box = image.getchannel("A").getbbox()
+              return image.crop(box) if box else None
+
+
+          def opaque_tile(image, side, background):
+              """Fits the mark on a square canvas and flattens it: the result never has an alpha channel."""
+              mark = ImageOps.contain(image, (side, side), LANCZOS)
+              tile = Image.new("RGB", (side, side), background)
+              tile.paste(mark, ((side - mark.width) // 2, (side - mark.height) // 2), mark.getchannel("A"))
+              return tile
+
+
+          def hex_rgb(value):
+              digits = (value or "").lstrip("#")
+              if len(digits) != 6:
+                  digits = "2271b1"
+              return tuple(int(digits[index:index + 2], 16) for index in (0, 2, 4))
+
+
+          background = hex_rgb(os.environ.get("SPLASH_BG_HEX", ""))
+          launcher_url = os.environ.get("LAUNCHER_ICON_URL", "")
+          splash_url = os.environ.get("SPLASH_LOGO_URL", "")
+          launcher = decode(work / "launcher_raw")
+          splash = decode(work / "splash_logo_raw")
+
+          # Fallbacks mirror the Android engine: one missing brand asset borrows the other.
+          if launcher is None and splash is not None:
+              launcher = splash.copy()
+              print("::notice::No usable launcher icon supplied, reusing the splash logo for the app icon.")
+          if splash is None and launcher is not None:
+              splash = launcher.copy()
+              splash_url = launcher_url
+              print("::notice::No usable splash logo supplied, reusing the launcher icon for splash.")
+
+          # --- App icon | iOS rejects transparency, so every size is flattened on the splash background. ---
+          if launcher is None:
+              print("::warning::No usable launcher icon available. The app keeps the default iOS icon.")
+          else:
+              mark = trimmed(launcher)
+              if mark is None:
+                  print("::warning::Launcher icon is fully transparent. The app keeps the default iOS icon.")
+              else:
+                  iconset = assets / "AppIcon.appiconset"
+                  contents = json.loads((iconset / "Contents.json").read_text(encoding="utf-8"))
+                  written = 0
+                  for entry in contents.get("images", []):
+                      name = entry.get("filename")
+                      if not name:
+                          continue
+                      points = float(str(entry["size"]).split("x")[0])
+                      scale = int(str(entry["scale"]).rstrip("x"))
+                      opaque_tile(mark, int(round(points * scale)), background).save(iconset / name, "PNG")
+                      written += 1
+                  if written == 0:
+                      sys.exit("::error::AppIcon.appiconset/Contents.json lists no icon files to render.")
+                  for entry in contents.get("images", []):
+                      # Xcode refuses transparent app icons: prove the 1024 master is truecolour without alpha.
+                      if str(entry.get("size")) == "1024x1024" and entry.get("filename"):
+                          with Image.open(iconset / entry["filename"]) as proof:
+                              if proof.mode != "RGB" or proof.size != (1024, 1024):
+                                  sys.exit("::error::Rendered %s is %s %s; expected RGB 1024x1024." % (entry["filename"], proof.mode, proof.size))
+                  print("Rendered %d app icon sizes without alpha (background #%02x%02x%02x)." % (written, *background))
+                  export("LAUNCHER_READY", "true")
+
+          # --- Splash logo | launch screen image set plus the asset the Flutter first frame shows. ---
+          if os.environ.get("SPLASH_LOGO_ENABLED") == "true" and splash is not None:
+              launch_mark = trimmed(splash)
+              if launch_mark is not None:
+                  imageset = assets / "LaunchImage.imageset"
+                  launch_contents = json.loads((imageset / "Contents.json").read_text(encoding="utf-8"))
+                  for entry in launch_contents.get("images", []):
+                      name = entry.get("filename")
+                      if not name:
+                          continue
+                      scale = int(str(entry["scale"]).rstrip("x"))
+                      ImageOps.contain(launch_mark, (192 * scale, 192 * scale), LANCZOS).save(imageset / name, "PNG")
+              # Same geometry as Android: shrink-only to 512, alpha kept.
+              shrunk = splash
+              if splash.width > 512 or splash.height > 512:
+                  shrunk = ImageOps.contain(splash, (512, 512), LANCZOS)
+              pathlib.Path("assets").mkdir(parents=True, exist_ok=True)
+              shrunk.save(work / "splash_logo.png", "PNG")
+              export("SPLASH_LOGO_READY", "true")
+
+          export("SPLASH_LOGO_SOURCE_URL", splash_url)
+          export("LAUNCHER_SOURCE_URL", launcher_url)
+          PY
+
+      - name: 'Patch iOS Project (bundle id, name, deep link, ATS, launch colour)'
+        run: |
+          python3 <<'PY'
+          import os, pathlib, plistlib, re, sys
+
+          bundle_id = os.environ["IOS_BUNDLE_ID"]
+          display_name = os.environ["IOS_APP_NAME"]
+          ios = pathlib.Path("ios")
+
+          # --- Runner target bundle identifier (Debug / Release / Profile); the test target is left alone. ---
+          project = ios / "Runner.xcodeproj" / "project.pbxproj"
+          source = project.read_text(encoding="utf-8")
+          pattern = re.compile(r"PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);")
+          found = pattern.findall(source)
+          runner_ids = [value for value in found if not value.endswith(".RunnerTests")]
+          if len(runner_ids) != 3 or len(set(runner_ids)) != 1:
+              sys.exit("::error::Unexpected Runner bundle identifiers in project.pbxproj (%d found)." % len(runner_ids))
+          patched, count = pattern.subn(
+              lambda match: match.group(0) if match.group(1).endswith(".RunnerTests") else "PRODUCT_BUNDLE_IDENTIFIER = %s;" % bundle_id,
+              source,
+          )
+          if count != len(found) or bundle_id not in pattern.findall(patched):
+              sys.exit("::error::Bundle identifier patch did not apply cleanly to project.pbxproj.")
+          project.write_text(patched, encoding="utf-8")
+
+          # --- Info.plist ---
+          info_path = ios / "Runner" / "Info.plist"
+          with info_path.open("rb") as handle:
+              info = plistlib.load(handle)
+          info["CFBundleDisplayName"] = display_name
+          info["CFBundleName"] = display_name
+          # دیپلینک بازگشت از درگاه پرداخت | wptoflutter://payment-result (همان اسکیم AndroidManifest)
+          info["CFBundleURLTypes"] = [
+              {"CFBundleURLName": "wptoflutter", "CFBundleURLSchemes": ["wptoflutter"]}
+          ]
+          # سایتها و تصاویر ایرانی اغلب روی http سرو میشوند | بدون این کلید ATS درخواستها را میبندد.
+          info["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True}
+          # آپلود فایل در WKWebView (فرمهای وردپرس) بدون این توضیحها هنگام دوربین/گالری کرش میکند.
+          info.setdefault("NSCameraUsageDescription", "برای گرفتن عکس و ارسال آن در این برنامه به دوربین دسترسی لازم است.")
+          info.setdefault("NSPhotoLibraryUsageDescription", "برای انتخاب عکس و ارسال آن در این برنامه به تصاویر گوشی دسترسی لازم است.")
+          info.setdefault("NSMicrophoneUsageDescription", "برای ضبط ویدئو و ارسال آن در این برنامه به میکروفون دسترسی لازم است.")
+          with info_path.open("wb") as handle:
+              plistlib.dump(info, handle, sort_keys=True)
+
+          # --- Launch screen background | brand colour behind the very first frame (parity with Android). ---
+          digits = os.environ.get("SPLASH_BG_HEX", "").lstrip("#")
+          if len(digits) == 6:
+              red, green, blue = (int(digits[index:index + 2], 16) / 255 for index in (0, 2, 4))
+              colour = '<color key="backgroundColor" red="%s" green="%s" blue="%s" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>' % (red, green, blue)
+              storyboard = ios / "Runner" / "Base.lproj" / "LaunchScreen.storyboard"
+              board, replaced = re.subn(r'<color key="backgroundColor"[^>]*/>', colour, storyboard.read_text(encoding="utf-8"))
+              if replaced:
+                  storyboard.write_text(board, encoding="utf-8")
+              else:
+                  print("::notice::LaunchScreen.storyboard has no background colour element; left unchanged.")
+
+          print("Runner bundle identifier: %s | display name: %s" % (bundle_id, display_name))
+          PY
+
+      - name: 'Flutter Pub Get'
+        run: flutter pub get
+
+      - name: 'Bundle Splash Logo as a First-Frame Asset (cache-first, no network wait)'
+        if: env.SPLASH_LOGO_READY == 'true'
+        run: |
+          cp /tmp/wptf/splash_logo.png assets/splash_logo.png
+          jq --arg url "$SPLASH_LOGO_SOURCE_URL" \
+            '.splash_logo_bundled = true | .splash_logo_bundled_url = $url' \
+            assets/config.json > /tmp/wptf/config.json
+          mv /tmp/wptf/config.json assets/config.json
+          echo "Splash logo embedded in the iOS bundle."
+
+      - name: 'Build Unsigned iOS Archive'
+        run: flutter build ipa --release --no-codesign --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }}
+
+      - name: 'Package Unsigned IPA (Payload/Runner.app)'
+        run: |
+          APP_PATH=''
+          for CANDIDATE in build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app build/ios/iphoneos/Runner.app; do
+            if [ -d "$CANDIDATE" ] && [ -s "$CANDIDATE/Info.plist" ]; then
+              APP_PATH="$CANDIDATE"
+              break
+            fi
+          done
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::flutter build ipa did not produce Runner.app; nothing to package."
+            exit 1
+          fi
+          # فایل IPA فقط یک zip است که در ریشهٔ آن Payload/<App>.app قرار دارد.
+          # «flutter build ipa --no-codesign» خودش IPA نمیسازد (skipping IPA) پس اینجا دستی بستهبندی میشود.
+          rm -rf build/ios/ipa
+          mkdir -p build/ios/ipa/Payload
+          cp -R "$APP_PATH" build/ios/ipa/Payload/Runner.app
+          (
+            cd build/ios/ipa
+            zip -qry app-release.ipa Payload
+          )
+          test -s build/ios/ipa/app-release.ipa
+          test -n "$(unzip -Z1 build/ios/ipa/app-release.ipa | grep -x 'Payload/Runner.app/Info.plist')"
+          echo "Packaged unsigned app-release.ipa from $APP_PATH ($(du -h build/ios/ipa/app-release.ipa | cut -f1))"
+
+      - name: 'Verify Unsigned IPA (bundle id, name, deep link, size, icon alpha)'
+        run: |
+          unzip -p build/ios/ipa/app-release.ipa Payload/Runner.app/Info.plist > /tmp/wptf/ipa_info.plist
+          python3 <<'PY'
+          import os, pathlib, plistlib, sys
+
+          ipa = pathlib.Path("build/ios/ipa/app-release.ipa")
+          size = ipa.stat().st_size
+          if not size:
+              sys.exit("::error::app-release.ipa is empty.")
+          if size >= 200 * 1024 * 1024:
+              sys.exit("::error::app-release.ipa is %d bytes; Sibapp only accepts installers below 200 MB." % size)
+          with open("/tmp/wptf/ipa_info.plist", "rb") as handle:
+              info = plistlib.load(handle)
+          expected = {
+              "CFBundleIdentifier": os.environ["IOS_BUNDLE_ID"],
+              "CFBundleDisplayName": os.environ["IOS_APP_NAME"],
+          }
+          for key, value in expected.items():
+              if info.get(key) != value:
+                  sys.exit("::error::Info.plist %s is %r; expected %r." % (key, info.get(key), value))
+          schemes = [str(scheme) for item in info.get("CFBundleURLTypes", []) for scheme in item.get("CFBundleURLSchemes", [])]
+          if "wptoflutter" not in schemes:
+              sys.exit("::error::Info.plist does not register the wptoflutter URL scheme.")
+          if info.get("NSAppTransportSecurity", {}).get("NSAllowsArbitraryLoads") is not True:
+              sys.exit("::error::Info.plist does not allow plain-HTTP loading (NSAllowsArbitraryLoads).")
+          print("IPA %.1f MB | bundle %s | name %s | schemes %s" % (size / 1048576, info.get("CFBundleIdentifier"), info.get("CFBundleDisplayName"), schemes))
+          PY
+          if codesign -dv build/ios/ipa/Payload/Runner.app 2>/dev/null; then
+            echo "::notice::Runner.app carries a signature; Sibapp replaces it with its Ad-Hoc profile."
+          else
+            echo "Runner.app is unsigned (expected)."
+          fi
+          /tmp/wptf-venv/bin/python <<'PY'
+          import pathlib, sys
+          from PIL import Image
+
+          icons = sorted(pathlib.Path("build/ios/ipa/Payload/Runner.app").glob("AppIcon*.png"))
+          transparent = []
+          opaque_alpha = 0
+          for icon in icons:
+              with Image.open(icon) as image:
+                  if image.mode in ("RGBA", "LA", "PA") or image.info.get("transparency"):
+                      low, _high = image.convert("RGBA").getchannel("A").getextrema()
+                      if low < 255:
+                          transparent.append(icon.name)
+                      else:
+                          opaque_alpha += 1
+          if transparent:
+              sys.exit("::error::Compiled app icons still have transparent pixels: %s" % ", ".join(transparent))
+          if icons:
+              print("Checked %d compiled app icons: none has a transparent pixel%s." % (len(icons), (" (%d keep a fully opaque alpha channel)" % opaque_alpha) if opaque_alpha else ""))
+          else:
+              print("::notice::No compiled AppIcon PNG found in Runner.app to inspect.")
+          PY
+
+      - name: 'Zip Xcode Archive'
+        run: |
+          # آرشیو Xcode برای کسی که خودش اکانت اپل دارد و میخواهد با Xcode امضا و خروجی بگیرد.
+          test -d build/ios/archive/Runner.xcarchive
+          ditto -c -k --sequesterRsrc --keepParent build/ios/archive/Runner.xcarchive build/ios/Runner.xcarchive.zip
+          test -s build/ios/Runner.xcarchive.zip
+          echo "Archived Runner.xcarchive.zip ($(du -h build/ios/Runner.xcarchive.zip | cut -f1))"
+
+      - name: 'Publish iOS IPA Release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-ios-${{ github.run_number }}
+          name: "${{ env.APP_NAME }} iOS Build #${{ github.run_number }}"
+          body: |
+            Automated iOS cloud build **#${{ github.run_number }}**
+            - **App:** ${{ env.APP_NAME }}
+            - **Website:** ${{ env.SITE_URL }}
+            - **Format:** ipa (unsigned)
+            - **Bundle identifier:** `${{ env.IOS_BUNDLE_ID }}`
+            - **Splash background:** ${{ env.SPLASH_BG_HEX }}
+            - **Launcher icon:** ${{ env.LAUNCHER_SOURCE_URL }}
+          files: |
+            build/ios/ipa/app-release.ipa
+            build/ios/Runner.xcarchive.zip
+          fail_on_unmatched_files: true
+          make_latest: false
+
+      - name: 'Write Build Summary'
+        run: |
+          {
+            printf '## %s - iOS build #%s\n\n' "$APP_NAME" "${{ github.run_number }}"
+            printf 'Unsigned IPA for Sibapp (Ad-Hoc re-signing).\n\n'
+            printf '| Setting | Value |\n| --- | --- |\n'
+            printf '| Bundle identifier | `%s` |\n' "${IOS_BUNDLE_ID:-unknown}"
+            printf '| Splash background | `%s` |\n' "${SPLASH_BG_HEX:-unknown}"
+            printf '| Splash logo enabled | %s |\n' "${SPLASH_LOGO_ENABLED:-unknown}"
+            printf '| Logo bundled in IPA | %s |\n' "${SPLASH_LOGO_READY:-false}"
+            printf '| Launcher icon source | %s |\n' "${LAUNCHER_SOURCE_URL:-none}"
+            printf '| Render mode | %s |\n' "${RENDER_MODE:-unknown}"
+            printf '| IPA size | %s |\n' "$(du -h build/ios/ipa/app-release.ipa | cut -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
