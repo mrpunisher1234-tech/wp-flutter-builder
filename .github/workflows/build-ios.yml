@@ -203,7 +203,7 @@ jobs:
             SAFE_NAME="Demo App"
           fi
           echo "APP_NAME=$SAFE_NAME" >> "$GITHUB_ENV"
-          # سیباپ عنوان را حداکثر ۳۰ نویسه میپذیرد | نام زیر آیکون iOS همان عنوان کوتاهشده است.
+          # سیب اپ عنوان را حداکثر ۳۰ نویسه میپذیرد | نام زیر آیکون iOS همان عنوان کوتاهشده است.
           IOS_NAME="$(SAFE_NAME="$SAFE_NAME" python3 -c 'import os; name = os.environ.get("SAFE_NAME", "")[:30].strip(); print(name or "App")')"
           echo "IOS_APP_NAME=$IOS_NAME" >> "$GITHUB_ENV"
 
