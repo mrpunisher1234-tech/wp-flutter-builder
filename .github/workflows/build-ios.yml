@@ -605,25 +605,34 @@ jobs:
           else
             echo "Runner.app is unsigned (expected)."
           fi
-          /tmp/wptf-venv/bin/python <<'PY'
+          # فقط سرآیند چانکهای PNG خوانده میشود، نه پیکسلها | Pillow فایلهای آیکونِ کامپایلشدهٔ Xcode را همیشه نمیتواند دیکد کند.
+          python3 <<'PY'
           import pathlib, sys
-          from PIL import Image
+
+          def has_alpha(path):
+              data = path.read_bytes()
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  return False
+              offset, colour = 8, None
+              while offset + 12 <= len(data):
+                  length = int.from_bytes(data[offset:offset + 4], "big")
+                  kind = data[offset + 4:offset + 8]
+                  if kind == b"IHDR":
+                      # chunk = length(4) type(4) width(4) height(4) bit-depth(1) colour-type(1)
+                      colour = data[offset + 17]
+                      if colour != 3:
+                          return colour in (4, 6)
+                  if kind == b"tRNS":
+                      return True
+                  offset += 12 + length
+              return colour in (4, 6)
 
           icons = sorted(pathlib.Path("build/ios/ipa/Payload/Runner.app").glob("AppIcon*.png"))
-          transparent = []
-          opaque_alpha = 0
-          for icon in icons:
-              with Image.open(icon) as image:
-                  if image.mode in ("RGBA", "LA", "PA") or image.info.get("transparency"):
-                      low, _high = image.convert("RGBA").getchannel("A").getextrema()
-                      if low < 255:
-                          transparent.append(icon.name)
-                      else:
-                          opaque_alpha += 1
-          if transparent:
-              sys.exit("::error::Compiled app icons still have transparent pixels: %s" % ", ".join(transparent))
+          with_alpha = [icon.name for icon in icons if has_alpha(icon)]
+          if with_alpha:
+              sys.exit("::error::Compiled app icons still carry an alpha channel: %s" % ", ".join(with_alpha))
           if icons:
-              print("Checked %d compiled app icons: none has a transparent pixel%s." % (len(icons), (" (%d keep a fully opaque alpha channel)" % opaque_alpha) if opaque_alpha else ""))
+              print("Checked %d compiled app icons: none has an alpha channel." % len(icons))
           else:
               print("::notice::No compiled AppIcon PNG found in Runner.app to inspect.")
           PY
